@@ -20,6 +20,7 @@ const reports = require('../config/reports');
 const { connect, spawnDetached, cdpAlive, OUTPUT_DIR } = require('./lib/browser');
 const { waitForEnter } = require('./lib/prompt');
 const { applyFilters } = require('./lib/filters');
+const { acquireRunLock, touchRunLock, releaseRunLock } = require('./lib/lock');
 
 const REPORT_KEY = process.argv[2] || 'yearly-forecast';
 const HOTEL_FILTER = process.argv.slice(3);
@@ -195,9 +196,19 @@ async function runHotel(hotel, report) {
     process.exit(1);
   }
 
+  // Hold the run lock so the keep-alive refresher (keepalive.js) doesn't reload a
+  // window mid-scrape. Released even if a hotel throws, and on Ctrl+C.
+  acquireRunLock();
+  process.on('SIGINT', () => { releaseRunLock(); process.exit(130); });
+
   const results = [];
-  for (const hotel of targets) {
-    results.push({ hotel: hotel.code, ...(await runHotel(hotel, report)) });
+  try {
+    for (const hotel of targets) {
+      touchRunLock(); // re-stamp between hotels so a long run never looks stale
+      results.push({ hotel: hotel.code, ...(await runHotel(hotel, report)) });
+    }
+  } finally {
+    releaseRunLock();
   }
 
   console.log('\n=================  SUMMARY  =================');

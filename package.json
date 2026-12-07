@@ -6,6 +6,7 @@
   "scripts": {
     "open": "node src/open.js",
     "run": "node src/run.js",
+    "keepalive": "node src/keepalive.js",
     "close": "node src/close.js",
     "login": "node src/login.js",
     "start": "node src/run.js",

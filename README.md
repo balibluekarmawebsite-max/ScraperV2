@@ -94,6 +94,28 @@ click SEARCH in the browser, then press ENTER — so it always works.
 
 ---
 
+## Keep the windows logged in (optional, recommended)
+
+VHP logs a window out after a stretch of inactivity. Run the keep-alive in its own
+terminal and it refreshes each window periodically so the session stays alive:
+
+```bash
+node src/keepalive.js            # all hotels, every 8 minutes
+node src/keepalive.js --every 6  # custom interval (minutes)
+node src/keepalive.js bkubud     # just one hotel
+```
+
+Leave it running alongside your work. It's careful: it **skips a cycle while a
+report run is in progress** (so it never reloads mid-scrape), and it **never
+reloads a window that's on the login page** (so it can't wipe a login you're
+typing). Press Ctrl+C to stop it.
+
+> This removes most logouts during the day. It does **not** log back in by itself —
+> if VHP does expire a session (e.g. overnight with no keep-alive), you log in again
+> in the open window. Automatic re-login is a separate, optional feature.
+
+---
+
 ## Close the windows (when you're done)
 
 ```bash
