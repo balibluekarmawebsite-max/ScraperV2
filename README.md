@@ -116,6 +116,33 @@ typing). Press Ctrl+C to stop it.
 
 ---
 
+## Automatic re-login (optional)
+
+If a window does get logged out, the scraper can log back in by itself: it reads the
+CAPTCHA with a trained model and submits username + password. (VHP's 2FA is only
+asked on the **first** login per profile, so re-logins don't need it.)
+
+**Setup — once:**
+
+1. Log in to each hotel by hand at least once (so the profile is "trusted").
+2. Copy the credentials template and fill in your real logins:
+   ```bash
+   copy config\credentials.example.js config\credentials.js
+   ```
+   `config/credentials.js` is **git-ignored** — it never leaves your PC.
+
+After that, `node src/run.js ...` will auto-log-in when it finds a window logged out,
+and fall back to asking you only if it can't.
+
+**Safety (important).** A wrong CAPTCHA is a failed login, and too many failed logins
+can **lock the VHP account**. So auto-login is capped (see `config/autologin.js`):
+it only submits a CAPTCHA it read with high confidence, waits a cooldown between
+attempts, and **disables itself after a few failures in a row** until you log in by
+hand once. Leave these limits alone unless you understand the risk. To turn auto-login
+off entirely, set `enabled: false` in `config/autologin.js`.
+
+---
+
 ## Close the windows (when you're done)
 
 ```bash

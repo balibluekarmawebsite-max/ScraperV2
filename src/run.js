@@ -21,6 +21,7 @@ const { connect, spawnDetached, cdpAlive, OUTPUT_DIR } = require('./lib/browser'
 const { waitForEnter } = require('./lib/prompt');
 const { applyFilters } = require('./lib/filters');
 const { acquireRunLock, touchRunLock, releaseRunLock } = require('./lib/lock');
+const { attemptAutoLogin } = require('./lib/autologin');
 
 const REPORT_KEY = process.argv[2] || 'yearly-forecast';
 const HOTEL_FILTER = process.argv.slice(3);
@@ -76,7 +77,30 @@ async function ensureLoggedIn(page, report, hotel) {
   }
   if (!needLogin) return;
 
-  console.log(`  🔑 Session not active for ${hotel.code} — please log in in the browser window.`);
+  console.log(`  🔑 Session not active for ${hotel.code}.`);
+
+  // Make sure we're on the login page before auto-login reads the form.
+  if (!(await loginFormVisible(page))) {
+    await page.goto(`https://e1-vhp.com/login?hotelcode=${hotel.code}`, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    await page.waitForTimeout(1500);
+  }
+
+  // Try automatic re-login first (password + CAPTCHA, under the circuit-breaker
+  // safety limits). Falls through to a human if it can't (no credentials, low
+  // CAPTCHA confidence, cooldown, breaker tripped, or a wrong guess).
+  const auto = await attemptAutoLogin(page, hotel, report).catch((e) => {
+    console.log('  ⚠️  auto-login error:', e.message);
+    return false;
+  });
+  if (auto) {
+    console.log(`  🔓 auto-login succeeded for ${hotel.code}`);
+    await page.goto(report.url, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(3000);
+    return;
+  }
+
+  // Manual fallback.
+  console.log(`  🔑 please log in in the ${hotel.code} browser window.`);
   await page.goto(`https://e1-vhp.com/login?hotelcode=${hotel.code}`, { waitUntil: 'domcontentloaded' }).catch(() => {});
   await waitForEnter('     Log in (password + CAPTCHA + 2FA), reach the dashboard, then press ENTER...');
   await page.goto(report.url, { waitUntil: 'domcontentloaded' });

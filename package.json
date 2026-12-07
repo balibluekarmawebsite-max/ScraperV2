@@ -10,7 +10,7 @@
     "close": "node src/close.js",
     "login": "node src/login.js",
     "start": "node src/run.js",
-    "test": "node test/parser.test.js"
+    "test": "node test/parser.test.js && node test/cnn.test.js && node test/breaker.test.js"
   },
   "license": "ISC",
   "dependencies": {

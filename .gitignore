@@ -4,6 +4,7 @@ node_modules/
 # SECRETS — never commit these
 .env
 *.env
+config/credentials.js
 
 # Saved login sessions (cookies / 2FA state) — private, per machine
 profiles/*
