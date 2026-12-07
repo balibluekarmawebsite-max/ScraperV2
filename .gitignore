@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# SECRETS — never commit these
+.env
+*.env
+
+# Saved login sessions (cookies / 2FA state) — private, per machine
+profiles/*
+!profiles/.gitkeep
+
+# Generated report files
+output/*
+!output/.gitkeep
+
+# Logs & OS cruft
+*.log
+.DS_Store
+Thumbs.db

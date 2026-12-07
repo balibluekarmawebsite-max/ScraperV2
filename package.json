@@ -1,0 +1,15 @@
+{
+  "name": "scraperv2",
+  "version": "1.0.0",
+  "description": "VHP Cloud report scraper for Blue Karma hotels (Playwright)",
+  "main": "src/run.js",
+  "scripts": {
+    "login": "node src/login.js",
+    "start": "node src/run.js",
+    "test": "node test/parser.test.js"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "playwright": "^1.40.0"
+  }
+}

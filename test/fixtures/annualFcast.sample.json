@@ -1,0 +1,39 @@
+{
+  "response": {
+    "outputOkFlag": "true",
+    "ttMonthStr": {
+      "tt-month-str": [
+        { "i-counter": 1, "month-str": "01/12                   Dec " },
+        { "i-counter": 2, "month-str": "01/01                   Jan " },
+        { "i-counter": 3, "month-str": "01/02                   Feb " },
+        { "i-counter": 4, "month-str": "01/03                   Mar " },
+        { "i-counter": 5, "month-str": "01/04                   Apr " },
+        { "i-counter": 6, "month-str": "01/05                   May " },
+        { "i-counter": 7, "month-str": "01/06                   Jun " },
+        { "i-counter": 8, "month-str": "01/07                   Jul " },
+        { "i-counter": 9, "month-str": "01/08                   Aug " },
+        { "i-counter": 10, "month-str": "01/09                   Sep " },
+        { "i-counter": 11, "month-str": "01/10                   Oct " },
+        { "i-counter": 12, "month-str": "01/11                   Nov " }
+      ]
+    },
+    "roomList": {
+      "room-list": [
+        { "tag": 1, "bezeich": "             1 ", "coom": ["     15","      3","      2","     12","      3","      2","      0","      6","      8","      0","      0","      0"] },
+        { "tag": 31, "bezeich": "            31 ", "coom": ["      3","      1","","      3","","      6","","      8","      0","","      0",""] },
+        { "tag": 32, "bezeich": "===============", "coom": ["=======","=======","=======","=======","=======","=======","=======","=======","=======","=======","=======","======="] },
+        { "tag": 33, "bezeich": "  Room Occupied", "coom": ["    246","    141","    163","    168","     93","    111","    101","     89","     84","     27","     81","      0"] },
+        { "tag": 35, "bezeich": "  Occupancy (%)", "coom": ["  39.68","  22.74","  29.11","  27.10","  15.50","  17.90","  16.83","  14.35","  13.55","   4.50","  13.06","   0.00"] },
+        { "tag": 38, "bezeich": "SaleRoom w/ OOO", "coom": ["    594","","","","","","","","","","",""] }
+      ]
+    },
+    "revList": {
+      "rev-list": [
+        { "bezeich": "Period", "str1": ["          Dec ","          Jan ","          Feb ","          Mar ","          Apr ","          May "] },
+        { "bezeich": "Room Revenue", "str1": ["   430,192,568","   236,985,722","   258,530,884","   384,947,441","   178,909,385","   225,197,227"] },
+        { "bezeich": "Period", "str1": ["          Jun ","          Jul ","          Aug ","          Sep ","          Oct ","          Nov "] },
+        { "bezeich": "Room Revenue", "str1": ["   248,981,398","   211,601,409","   214,873,803","    71,462,868","   169,011,530","             0"] }
+      ]
+    }
+  }
+}
