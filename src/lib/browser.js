@@ -49,18 +49,23 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // isn't already running, and wait until its CDP endpoint answers. Because it's
 // detached + unref'd, it keeps running after THIS process exits — that's what
 // lets the login survive between runs. Returns { already, port }.
-async function spawnDetached(hotel, startUrl) {
+async function spawnDetached(hotel, startUrl, { index = 0 } = {}) {
   const { code, port } = hotel;
   if (await cdpAlive(port)) return { already: true, port };
 
   fs.mkdirSync(profileDir(code), { recursive: true });
   const exe = chromium.executablePath(); // the Chromium that `npx playwright install` fetched
+  // Stagger each hotel's window (by its position in the list) so the three don't
+  // stack exactly on top of each other — otherwise you only ever see the front one.
+  const posX = 30 + index * 140;
+  const posY = 30 + index * 60;
   const args = [
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${profileDir(code)}`,
     '--no-first-run',
     '--no-default-browser-check',
-    '--window-size=1600,980',
+    '--window-size=1600,940',
+    `--window-position=${posX},${posY}`,
     startUrl || 'about:blank',
   ];
   const child = spawn(exe, args, { detached: true, stdio: 'ignore' });

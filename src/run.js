@@ -92,7 +92,7 @@ async function runHotel(hotel, report) {
     console.log(`  🔗 re-attaching to the live window for ${hotel.code} (port ${hotel.port}) — no login needed if already signed in`);
   } else {
     console.log(`  🪟 opening a persistent window for ${hotel.code} (port ${hotel.port})...`);
-    await spawnDetached(hotel, report.url);
+    await spawnDetached(hotel, report.url, { index: hotels.indexOf(hotel) });
   }
   const { browser, context, page } = await connect(hotel);
 

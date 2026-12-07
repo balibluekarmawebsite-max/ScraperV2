@@ -26,7 +26,7 @@ const FILTER = process.argv.slice(2);
         console.log(`•  ${hotel.code}: already open on port ${hotel.port} — leaving it as is`);
         continue;
       }
-      await spawnDetached(hotel, url);
+      await spawnDetached(hotel, url, { index: hotels.indexOf(hotel) });
       console.log(`✅ ${hotel.code}: opened on port ${hotel.port} — log in now (password + CAPTCHA + 2FA)`);
     } catch (e) {
       console.log(`❌ ${hotel.code}: ${e.message}`);
