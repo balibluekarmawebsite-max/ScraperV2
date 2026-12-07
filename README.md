@@ -10,13 +10,20 @@ the fragile "Print → CSV" download.
 
 ## What it does
 
-1. You log in **once per hotel** (handles username/password + CAPTCHA + 2FA).
-   The session is saved locally and reused on later runs.
-2. `run` opens the report, clicks **SEARCH**, captures the data, and writes a CSV.
+1. **Each hotel gets its own persistent Chrome window** that stays open between
+   runs. You log in **once** (username/password + CAPTCHA + 2FA); every later run
+   re-attaches to that same live window, so **you don't log in again**.
+2. `run` opens the report, applies the report's **filters** (month, Show Revenue,
+   Segment Code, …), clicks **SEARCH**, captures the data, and writes a CSV.
 3. It can loop **all hotels** in one command.
 
 Hotels are defined in [`config/hotels.js`](config/hotels.js); reports in
 [`config/reports.js`](config/reports.js).
+
+> **Why persistent windows?** VHP drops its session the moment the browser
+> closes. Instead of opening and closing a throwaway window each run (which would
+> force a new login every time), each hotel runs a long-lived Chrome with its own
+> DevTools port; runs attach to it over CDP and leave it open.
 
 ---
 
@@ -43,19 +50,23 @@ npx playwright install chromium
 
 ---
 
-## Log in to each hotel (once)
+## Open the windows and log in (once per session)
 
 ```bash
-node src/login.js bkubud
-node src/login.js bkseminyak
-node src/login.js bkvillage
+# Open all three hotel windows:
+node src/open.js
+
+# …or just one/some:
+node src/open.js bkubud
 ```
 
-A browser opens. Enter your username/password, solve the CAPTCHA, enter the 2FA
-code. When you reach the dashboard, return to the terminal and press **ENTER**.
-The session is saved under `profiles/<hotel>/`.
+Three Chrome windows open, each on its hotel's VHP login. In **each** window,
+enter username/password, solve the CAPTCHA, enter the 2FA code, and reach the
+dashboard. **Leave the windows open** — they stay open after the command exits.
 
-Re-run a login only when that hotel's session expires.
+You only do this when no window is open yet (first run of the day, or after you
+closed them / a session expired). `run` will also open a window by itself if one
+isn't running.
 
 ---
 
@@ -73,11 +84,24 @@ node src/run.js yearly-forecast bkubud
 node src/run.js yearly-forecast bkubud bkseminyak
 ```
 
-CSV files land in `output/`, named like
-`yearly-forecast_bkubud_122026.csv`.
+Each run **re-attaches to the open window** (no re-login), applies the report's
+filters, clicks SEARCH, captures the data, and **leaves the window open** for the
+next run. CSV files land in `output/`, named by the report's period, e.g.
+`yearly-forecast_bkubud_012026.csv`.
 
 If the automatic SEARCH click doesn't fire, the script pauses and asks you to
 click SEARCH in the browser, then press ENTER — so it always works.
+
+---
+
+## Close the windows (when you're done)
+
+```bash
+node src/close.js            # all hotels
+node src/close.js bkubud     # just one
+```
+
+(Or simply click the X on each Chrome window.)
 
 ---
 
@@ -95,12 +119,17 @@ Verifies the parser produces the correct CSV from a sample VHP response.
 
 ```
 config/
-  hotels.js      # the hotels to scrape
-  reports.js     # report definitions (add new reports here)
+  hotels.js      # the hotels to scrape (+ each one's DevTools port)
+  reports.js     # report definitions + filters (add new reports here)
 src/
-  login.js       # one-time manual login per hotel
-  run.js         # run a report across hotels
-  lib/           # browser + csv + prompt helpers
+  open.js        # open the persistent hotel windows (log in once)
+  run.js         # run a report across hotels (re-attaches; leaves windows open)
+  close.js       # close the persistent windows
+  login.js       # (legacy) one-off login in a throwaway window
+  lib/
+    browser.js   # spawn detached / attach over CDP / throwaway launch
+    filters.js   # apply a report's VHP filters before SEARCH
+    csv.js, prompt.js
   reports/       # one file per report (data -> CSV)
 test/            # parser test + sample data
 profiles/        # saved logins   (git-ignored, private)

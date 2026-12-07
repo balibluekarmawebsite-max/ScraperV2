@@ -4,6 +4,9 @@
   "description": "VHP Cloud report scraper for Blue Karma hotels (Playwright)",
   "main": "src/run.js",
   "scripts": {
+    "open": "node src/open.js",
+    "run": "node src/run.js",
+    "close": "node src/close.js",
     "login": "node src/login.js",
     "start": "node src/run.js",
     "test": "node test/parser.test.js"

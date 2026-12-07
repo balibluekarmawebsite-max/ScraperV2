@@ -4,14 +4,20 @@
 //   node src/run.js yearly-forecast          -> that report, ALL hotels
 //   node src/run.js yearly-forecast bkubud   -> that report, one hotel
 //
-// For each hotel it: opens the report (reusing the saved login), clicks
-// SEARCH automatically (with a manual fallback), captures VHP's data
-// response, parses it, and writes a CSV into output/.
+// Each hotel uses a PERSISTENT Chrome window (one per hotel, see config/hotels.js
+// ports). The first run opens it and asks you to log in; every later run RE-ATTACHES
+// to that same live window — so you don't log in again. The window is left OPEN at
+// the end (we only disconnect). To open all windows up front, use `node src/open.js`;
+// to close them when you're done, `node src/close.js`.
+//
+// Per hotel it: attaches to the window, applies the report's filters, clicks SEARCH
+// automatically (with a manual fallback), captures VHP's data response, parses it,
+// and writes a CSV into output/.
 const fs = require('fs');
 const path = require('path');
 const hotels = require('../config/hotels');
 const reports = require('../config/reports');
-const { launch, OUTPUT_DIR } = require('./lib/browser');
+const { connect, spawnDetached, cdpAlive, OUTPUT_DIR } = require('./lib/browser');
 const { waitForEnter } = require('./lib/prompt');
 const { applyFilters } = require('./lib/filters');
 
@@ -78,7 +84,17 @@ async function ensureLoggedIn(page, report, hotel) {
 
 async function runHotel(hotel, report) {
   console.log(`\n################  ${hotel.code}  —  ${report.name}  ################`);
-  const { context, page } = await launch(hotel.code);
+
+  // Attach to the hotel's PERSISTENT window — opening it (detached) first if it's
+  // not already running. Either way we connect over CDP and never close it, so the
+  // login survives for the next run.
+  if (await cdpAlive(hotel.port)) {
+    console.log(`  🔗 re-attaching to the live window for ${hotel.code} (port ${hotel.port}) — no login needed if already signed in`);
+  } else {
+    console.log(`  🪟 opening a persistent window for ${hotel.code} (port ${hotel.port})...`);
+    await spawnDetached(hotel, report.url);
+  }
+  const { browser, context, page } = await connect(hotel);
 
   let saved = false;
   let savedFile = null;
@@ -153,7 +169,9 @@ async function runHotel(hotel, report) {
     for (let i = 0; i < 20 && !saved; i++) await page.waitForTimeout(500); // up to 10s
   }
 
-  await context.close();
+  // Disconnect but LEAVE THE WINDOW OPEN. Over CDP, browser.close() only drops the
+  // connection — the Chrome process stays up, still logged in, ready for next time.
+  await browser.close().catch(() => {});
   if (saved) return { ok: true, file: savedFile };
   console.log('  ❌ no data captured.');
   return { ok: false, reason: 'no-data' };
