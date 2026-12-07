@@ -18,7 +18,10 @@ async function launch(hotelCode, { headless = false } = {}) {
   const context = await chromium.launchPersistentContext(profileDir(hotelCode), {
     headless,
     acceptDownloads: false,
-    viewport: { width: 1366, height: 768 },
+    // A roomy window keeps VHP's left filter panel (month picker, Segment Code,
+    // checkboxes) and the SEARCH button on-screen, so filter clicks land.
+    viewport: { width: 1600, height: 900 },
+    args: ['--window-size=1600,980'],
   });
   const page = context.pages()[0] || (await context.newPage());
   return { context, page };

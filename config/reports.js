@@ -8,12 +8,19 @@
 //   capturePrepare- substring of the setup endpoint (for metadata like the month)
 //   metaFromPrepare(json) -> { fromMonth, ciDate }   (used to name the file)
 //   parse(json)   -> { csv }   (turns the data JSON into CSV)
+//   filters       -> { monthPicker, checkboxes, segmentUntick }  (applied before
+//                     SEARCH by src/lib/filters.js; see that file for the options)
+//   section       -> dashboard import section letter (for the upload step, later)
 //
 // To add a new report later: create src/reports/<name>.js with a parse()
 // function, then add an entry here.
 const yearly = require('../src/reports/yearlyForecastRoomOccupancy');
 
 module.exports = {
+  // 1.1 Yearly Forecast of Room Occupancy — weekly, dashboard section B.
+  // Filters (from the production scraper): the month picker set to JANUARY of the
+  // current year so the export is a clean Jan..Dec of this year; Show Revenue ON;
+  // and COMPLIMENT / HOUSE USE unticked in Segment Code so the numbers are NET.
   'yearly-forecast': {
     name: 'Yearly Forecast Of Room Occupancy',
     url: 'https://e1-vhp.com/fr/report/yearly-forecast-of-room-occupancy',
@@ -22,5 +29,11 @@ module.exports = {
     capturePrepare: '/vhpFOR/annualFcastPrepare',
     metaFromPrepare: yearly.metaFromPrepare,
     parse: yearly.parse,
+    section: 'B',
+    filters: {
+      monthPicker: 'calendar_year',           // -> January of the current year
+      checkboxes: { 'Show Revenue': true },
+      segmentUntick: ['COMPLIMENT', 'HOUSE USE'],
+    },
   },
 };

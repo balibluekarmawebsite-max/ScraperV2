@@ -13,6 +13,7 @@ const hotels = require('../config/hotels');
 const reports = require('../config/reports');
 const { launch, OUTPUT_DIR } = require('./lib/browser');
 const { waitForEnter } = require('./lib/prompt');
+const { applyFilters } = require('./lib/filters');
 
 const REPORT_KEY = process.argv[2] || 'yearly-forecast';
 const HOTEL_FILTER = process.argv.slice(3);
@@ -82,6 +83,11 @@ async function runHotel(hotel, report) {
   let saved = false;
   let savedFile = null;
   let prepareMeta = {};
+  let filterTag = null;
+  // When a report defines filters, we must NOT capture VHP's default-month auto-load
+  // — we wait until the filters are applied and we've clicked SEARCH. `armed` gates
+  // that. Reports with no filters keep the old behavior (capture the first response).
+  let armed = !report.filters;
 
   // As soon as VHP's data response arrives, parse it and WRITE THE CSV here.
   // Saving inside the handler means it never depends on later timing or stray
@@ -94,14 +100,17 @@ async function runHotel(hotel, report) {
         prepareMeta = report.metaFromPrepare ? report.metaFromPrepare(j) : {};
       } catch (_) { /* ignore */ }
     }
-    if (saved) return;
+    if (saved || !armed) return;
     if (url.includes(report.captureUrl) && !(report.excludeUrl && url.includes(report.excludeUrl))) {
       try {
         const text = await resp.text();
         console.log(`  ✅ captured data (${text.length} chars)`);
         const json = JSON.parse(text);
         const { csv } = report.parse(json);
-        const monthTag = prepareMeta.fromMonth || stamp();
+        // Name the file by the INTENDED period (from the filter spec) first, so a
+        // calendar-year export is "..._012026.csv" even if VHP's Prepare call
+        // reported the old default month.
+        const monthTag = filterTag || prepareMeta.fromMonth || stamp();
         fs.mkdirSync(OUTPUT_DIR, { recursive: true });
         savedFile = path.join(OUTPUT_DIR, `${report.key}_${hotel.code}_${monthTag}.csv`);
         fs.writeFileSync(savedFile, '﻿' + csv, 'utf8'); // BOM so Excel reads UTF-8
@@ -115,6 +124,20 @@ async function runHotel(hotel, report) {
 
   // Wait for VHP's re-auth to settle; log in inline if the session is gone.
   await ensureLoggedIn(page, report, hotel);
+
+  // Apply the report's filters (month picker, checkboxes, Segment Code untick)
+  // BEFORE arming capture + clicking SEARCH, so we save the FILTERED response and
+  // not VHP's default-month data. Any mid-filter auto-search is ignored (armed is
+  // still false); we arm only once the filters are in place.
+  if (report.filters) {
+    try {
+      const res = await applyFilters(page, report.filters);
+      filterTag = res.monthTag;
+    } catch (e) {
+      console.log('  ⚠️  filter error (continuing with VHP defaults):', e.message);
+    }
+    armed = true;
+  }
 
   // Trigger the report if the data hasn't already arrived during load.
   if (!saved) {
