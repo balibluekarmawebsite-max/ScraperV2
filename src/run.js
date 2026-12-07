@@ -39,6 +39,42 @@ async function tryClickSearch(page) {
   return false;
 }
 
+// Is the VHP login form showing? (password field is the reliable signal)
+async function loginFormVisible(page) {
+  try {
+    const pw = page.locator('input[type="password"]').first();
+    return (await pw.count()) > 0 && (await pw.isVisible().catch(() => false));
+  } catch (_) { return false; }
+}
+
+// Is the report ready? (the SEARCH button exists once the app has loaded in)
+async function searchButtonReady(page) {
+  try {
+    return (await page.getByRole('button', { name: /search/i }).first().count()) > 0;
+  } catch (_) { return false; }
+}
+
+// VHP re-authenticates from the saved session on load (a loginAuth3 call) which
+// takes a few seconds and briefly shows the /login route. So instead of judging
+// by the URL, we wait for either the login FORM or the report to appear. If the
+// session really is gone, we let the user log in right here and continue.
+async function ensureLoggedIn(page, report, hotel) {
+  await page.waitForTimeout(2000);
+  let needLogin = false;
+  for (let i = 0; i < 24; i++) { // up to ~12s
+    if (await loginFormVisible(page)) { needLogin = true; break; }
+    if (await searchButtonReady(page)) { needLogin = false; break; }
+    await page.waitForTimeout(500);
+  }
+  if (!needLogin) return;
+
+  console.log(`  🔑 Session not active for ${hotel.code} — please log in in the browser window.`);
+  await page.goto(`https://e1-vhp.com/login?hotelcode=${hotel.code}`, { waitUntil: 'domcontentloaded' }).catch(() => {});
+  await waitForEnter('     Log in (password + CAPTCHA + 2FA), reach the dashboard, then press ENTER...');
+  await page.goto(report.url, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(3000);
+}
+
 async function runHotel(hotel, report) {
   console.log(`\n################  ${hotel.code}  —  ${report.name}  ################`);
   const { context, page } = await launch(hotel.code);
@@ -63,13 +99,9 @@ async function runHotel(hotel, report) {
   });
 
   await page.goto(report.url, { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(1500);
 
-  if (page.url().includes('/login')) {
-    console.log(`  ⚠️  Not logged in. Run:  node src/login.js ${hotel.code}`);
-    await context.close();
-    return { ok: false, reason: 'not-logged-in' };
-  }
+  // Wait for VHP's background re-auth to settle; log in inline if needed.
+  await ensureLoggedIn(page, report, hotel);
 
   const clicked = await tryClickSearch(page);
   if (clicked) {
