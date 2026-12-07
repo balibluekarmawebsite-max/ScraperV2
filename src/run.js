@@ -79,9 +79,13 @@ async function runHotel(hotel, report) {
   console.log(`\n################  ${hotel.code}  —  ${report.name}  ################`);
   const { context, page } = await launch(hotel.code);
 
-  let dataText = null;
+  let saved = false;
+  let savedFile = null;
   let prepareMeta = {};
 
+  // As soon as VHP's data response arrives, parse it and WRITE THE CSV here.
+  // Saving inside the handler means it never depends on later timing or stray
+  // keypresses — the moment the data lands, the file is on disk.
   context.on('response', async (resp) => {
     const url = resp.url();
     if (report.capturePrepare && url.includes(report.capturePrepare)) {
@@ -90,55 +94,46 @@ async function runHotel(hotel, report) {
         prepareMeta = report.metaFromPrepare ? report.metaFromPrepare(j) : {};
       } catch (_) { /* ignore */ }
     }
+    if (saved) return;
     if (url.includes(report.captureUrl) && !(report.excludeUrl && url.includes(report.excludeUrl))) {
       try {
-        dataText = await resp.text();
-        console.log(`  ✅ captured data (${dataText.length} chars)`);
-      } catch (e) { console.log('  capture error:', e.message); }
+        const text = await resp.text();
+        console.log(`  ✅ captured data (${text.length} chars)`);
+        const json = JSON.parse(text);
+        const { csv } = report.parse(json);
+        const monthTag = prepareMeta.fromMonth || stamp();
+        fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+        savedFile = path.join(OUTPUT_DIR, `${report.key}_${hotel.code}_${monthTag}.csv`);
+        fs.writeFileSync(savedFile, '﻿' + csv, 'utf8'); // BOM so Excel reads UTF-8
+        saved = true;
+        console.log(`  💾 saved: ${savedFile}`);
+      } catch (e) { console.log('  ⚠️  capture/parse/save error:', e.message); }
     }
   });
 
   await page.goto(report.url, { waitUntil: 'domcontentloaded' });
 
-  // Wait for VHP's background re-auth to settle; log in inline if needed.
+  // Wait for VHP's re-auth to settle; log in inline if the session is gone.
   await ensureLoggedIn(page, report, hotel);
 
-  const clicked = await tryClickSearch(page);
-  if (clicked) {
-    console.log('  → clicked SEARCH, waiting for data...');
-    for (let i = 0; i < 40 && !dataText; i++) await page.waitForTimeout(500); // up to 20s
-  } else {
-    console.log('  → could not find SEARCH automatically.');
+  // Trigger the report if the data hasn't already arrived during load.
+  if (!saved) {
+    const clicked = await tryClickSearch(page);
+    console.log(clicked ? '  → clicked SEARCH, waiting for data...' : '  → could not find SEARCH automatically.');
+    for (let i = 0; i < 40 && !saved; i++) await page.waitForTimeout(500); // up to 20s
   }
 
-  if (!dataText) {
+  // Manual fallback: let the user click SEARCH themselves.
+  if (!saved) {
     console.log('  Set the filters and click SEARCH in the browser window,');
     await waitForEnter('  then press ENTER here...');
-    for (let i = 0; i < 10 && !dataText; i++) await page.waitForTimeout(300);
+    for (let i = 0; i < 20 && !saved; i++) await page.waitForTimeout(500); // up to 10s
   }
 
-  if (!dataText) {
-    console.log('  ❌ no data captured.');
-    await context.close();
-    return { ok: false, reason: 'no-data' };
-  }
-
-  let json;
-  try { json = JSON.parse(dataText); }
-  catch (e) { console.log('  ❌ JSON parse failed:', e.message); await context.close(); return { ok: false, reason: 'bad-json' }; }
-
-  let csv;
-  try { ({ csv } = report.parse(json)); }
-  catch (e) { console.log('  ❌ parse failed:', e.message); await context.close(); return { ok: false, reason: 'parse-error' }; }
-
-  const monthTag = prepareMeta.fromMonth || stamp();
-  fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  const outFile = path.join(OUTPUT_DIR, `${report.key}_${hotel.code}_${monthTag}.csv`);
-  fs.writeFileSync(outFile, '﻿' + csv, 'utf8'); // BOM so Excel reads UTF-8
-
-  console.log(`  💾 saved: ${outFile}`);
   await context.close();
-  return { ok: true, file: outFile };
+  if (saved) return { ok: true, file: savedFile };
+  console.log('  ❌ no data captured.');
+  return { ok: false, reason: 'no-data' };
 }
 
 (async () => {
