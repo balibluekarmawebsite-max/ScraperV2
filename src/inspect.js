@@ -1,0 +1,138 @@
+// Network probe — watch what data calls a VHP report page makes, so we can learn
+// its underlying API (URL + params + response shape) and ride it directly, the way
+// the occupancy report rides /vhpFOR/annualFcast — instead of scraping the UI and
+// downloading a CSV.
+//
+//   node src/inspect.js yearly-forecast-pickup   -> SANITY CHECK: a report we already
+//                                                   know (should show /vhpFOR/annualFcast)
+//   node src/inspect.js cancellation             -> the cancelled-reservation-guest page
+//   node src/inspect.js reservation bkubud       -> /fr/reservation on a chosen hotel
+//   node src/inspect.js <full-https-url> [hotel]
+//
+// READ-ONLY: it opens the page with VHP's DEFAULT filters, clicks SEARCH to trigger
+// the data call, logs the traffic, and leaves the window open. It uploads nothing,
+// changes no filters, and the data VALUES don't matter — only the request/response
+// SHAPE. Default hotel: bkseminyak.
+const hotels = require('../config/hotels');
+const reports = require('../config/reports');
+const { connect, cdpAlive, spawnDetached } = require('./lib/browser');
+const { waitForEnter } = require('./lib/prompt');
+
+const POS = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const target = POS[0] || 'cancellation';
+const hotelCode = POS[1] || 'bkseminyak';
+
+// Pages we haven't wired yet, by short name (so you don't have to paste the URL).
+const SHORTCUTS = {
+  cancellation: 'https://e1-vhp.com/fr/report/cancelled-reservation-guest',
+  reservation: 'https://e1-vhp.com/fr/reservation',
+  'reservation-by-creation-date': 'https://e1-vhp.com/fr/reservation-by-creation-date',
+  departure: 'https://e1-vhp.com/to/telephone-operator',
+};
+
+let url;
+if (reports[target]) url = reports[target].url;
+else if (/^https?:\/\//.test(target)) url = target;
+else url = SHORTCUTS[target];
+if (!url) {
+  console.error(`Unknown target '${target}'. Use a report key, a full https URL, or one of: ${Object.keys(SHORTCUTS).join(', ')}`);
+  process.exit(1);
+}
+
+const hotel = hotels.find((h) => h.code === hotelCode);
+if (!hotel) {
+  console.error(`Unknown hotel '${hotelCode}'. Known: ${hotels.map((h) => h.code).join(', ')}`);
+  process.exit(1);
+}
+
+// Skip static assets; keep anything that smells like a VHP data/API call.
+const BORING = /\.(js|css|png|jpe?g|gif|svg|woff2?|ttf|ico|map)(\?|$)/i;
+function interesting(u) {
+  if (BORING.test(u)) return false;
+  return /e1-vhp\.com/.test(u) || /(vhp|rest|\/api\/|fcast|reservation|departure|telephone|cancel|report|grid|list|search)/i.test(u);
+}
+
+const MAX_EVENTS = 80;
+
+(async () => {
+  if (!(await cdpAlive(hotel.port))) {
+    console.log(`Opening a window for ${hotel.code} (port ${hotel.port})...`);
+    await spawnDetached(hotel, url, { index: hotels.indexOf(hotel) });
+  }
+  const { browser, context, page } = await connect(hotel);
+
+  const events = [];
+  const seenReq = new Set();
+  context.on('request', (req) => {
+    if (events.length >= MAX_EVENTS) return;
+    const u = req.url();
+    if (!interesting(u)) return;
+    let post = '';
+    try { post = req.postData() || ''; } catch (_) { /* no body */ }
+    const key = `${req.method()} ${u} ${post}`;
+    if (seenReq.has(key)) return; // collapse identical repeats
+    seenReq.add(key);
+    events.push({ kind: 'req', method: req.method(), url: u, post: post.slice(0, 800) });
+  });
+  context.on('response', async (resp) => {
+    if (events.length >= MAX_EVENTS) return;
+    const u = resp.url();
+    if (!interesting(u)) return;
+    const ct = resp.headers()['content-type'] || '';
+    const ev = { kind: 'resp', status: resp.status(), ct, url: u, snippet: '' };
+    try {
+      if (/json|text/i.test(ct)) ev.snippet = (await resp.text()).slice(0, 700);
+    } catch (_) { /* body not available */ }
+    events.push(ev);
+  });
+
+  console.log(`\n🔎 Inspecting: ${url}`);
+  console.log(`   hotel: ${hotel.code} (port ${hotel.port}) — read-only, nothing is uploaded\n`);
+
+  await page.goto(url, { waitUntil: 'domcontentloaded' }).catch((e) => console.log('  goto:', e.message));
+  await page.waitForTimeout(4000);
+
+  // If VHP bounced us to login, let the user sign in and reload.
+  const pw = page.locator("input[type='password']").first();
+  if ((await pw.count()) > 0 && (await pw.isVisible().catch(() => false))) {
+    console.log(`  🔑 The ${hotel.code} window is on the login page — please log in there, then press ENTER.`);
+    await waitForEnter('     (log in, reach the report, then ENTER) ...');
+    await page.goto(url, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    await page.waitForTimeout(3000);
+  }
+
+  // Click SEARCH to fire the data call (best-effort — some pages auto-load).
+  let clicked = false;
+  for (const make of [
+    () => page.getByRole('button', { name: /search/i }),
+    () => page.locator('button:has-text("SEARCH")'),
+    () => page.getByText(/^\s*SEARCH\s*$/),
+  ]) {
+    try {
+      const loc = make().first();
+      if ((await loc.count()) > 0 && (await loc.isVisible())) { await loc.click({ timeout: 3000 }); clicked = true; break; }
+    } catch (_) { /* try next */ }
+  }
+  console.log(clicked
+    ? '  → clicked SEARCH; capturing ~15s of traffic...'
+    : '  → no SEARCH button found (operational page?); capturing ~15s of load traffic...');
+  await page.waitForTimeout(15000);
+
+  // Disconnect but LEAVE THE WINDOW OPEN (CDP close only drops the connection).
+  await browser.close().catch(() => {});
+
+  console.log(`\n================  CAPTURED ${events.length} data-like event(s)${events.length >= MAX_EVENTS ? ' (capped)' : ''}  ================`);
+  for (const e of events) {
+    if (e.kind === 'req') {
+      console.log(`\n→ ${e.method} ${e.url}`);
+      if (e.post) console.log(`   body: ${e.post}`);
+    } else {
+      console.log(`← ${e.status}  ${e.ct}`);
+      console.log(`   ${e.url}`);
+      if (e.snippet) console.log(`   data: ${e.snippet}`);
+    }
+  }
+  console.log('\n================  END  ================');
+  console.log('Paste this whole block back. (The window was left open.)');
+  process.exit(0);
+})().catch((e) => { console.error('inspect error:', e); process.exit(1); });
