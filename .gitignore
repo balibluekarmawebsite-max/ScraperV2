@@ -5,6 +5,9 @@ node_modules/
 .env
 *.env
 config/credentials.js
+config/dashboard.js
+import_token.txt
+.import_token
 
 # Saved login sessions (cookies / 2FA state) — private, per machine
 profiles/*

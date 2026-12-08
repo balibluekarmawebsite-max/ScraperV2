@@ -22,11 +22,38 @@ const { waitForEnter } = require('./lib/prompt');
 const { applyFilters } = require('./lib/filters');
 const { acquireRunLock, touchRunLock, releaseRunLock } = require('./lib/lock');
 const { attemptAutoLogin } = require('./lib/autologin');
+const { uploadReportCsv, loadConfig, weekEnding } = require('./lib/uploader');
 
-const REPORT_KEY = process.argv[2] || 'yearly-forecast';
-const HOTEL_FILTER = process.argv.slice(3);
+// Positional args = report key then hotel codes. Flags: --upload (push each saved CSV
+// to the dashboard), --once (single upload attempt, no retries).
+const ARGS = process.argv.slice(2);
+const UPLOAD = ARGS.includes('--upload');
+const ONCE = ARGS.includes('--once');
+const POSITIONAL = ARGS.filter((a) => !a.startsWith('--'));
+const REPORT_KEY = POSITIONAL[0] || 'yearly-forecast';
+const HOTEL_FILTER = POSITIONAL.slice(1);
 
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+
+// Upload a saved CSV to the dashboard (only when run with --upload). Never throws — a
+// failed upload is reported but doesn't abort the run (the CSV is already on disk).
+async function pushToDashboard(hotel, report, file) {
+  if (!hotel.property) { console.log(`  ⚠️  ${hotel.code}: no dashboard 'property' in config/hotels.js — not uploading`); return { ok: false, reason: 'no-property' }; }
+  if (!report.section) { console.log(`  ⚠️  ${report.key}: no dashboard 'section' — not uploading`); return { ok: false, reason: 'no-section' }; }
+  const cfg = loadConfig();
+  if (ONCE) cfg.retryBackoffs = [];
+  if (!cfg.token) { console.log(`  ⚠️  ${hotel.code}: no dashboard token (config/dashboard.js) — not uploading`); return { ok: false, reason: 'no-token' }; }
+  process.stdout.write(`  ↑ uploading ${hotel.code} -> ${hotel.property} ... `);
+  try {
+    const res = await uploadReportCsv({ filePath: file, property: hotel.property, section: report.section, source: `vhp:${report.key}`, weekEndingDate: weekEnding(), cfg });
+    const written = res.written != null ? res.written : (res.import && res.import.written);
+    console.log(`✅ ok${written != null ? ` (written: ${written})` : ''}`);
+    return { ok: true, written };
+  } catch (e) {
+    console.log(`❌ ${e.message}`);
+    return { ok: false, reason: e.message };
+  }
+}
 
 // Try a few robust ways to click the SEARCH button.
 async function tryClickSearch(page) {
@@ -229,7 +256,9 @@ async function runHotel(hotel, report) {
   try {
     for (const hotel of targets) {
       touchRunLock(); // re-stamp between hotels so a long run never looks stale
-      results.push({ hotel: hotel.code, ...(await runHotel(hotel, report)) });
+      const r = await runHotel(hotel, report);
+      if (UPLOAD && r.ok && r.file) r.upload = await pushToDashboard(hotel, report, r.file);
+      results.push({ hotel: hotel.code, ...r });
     }
   } finally {
     releaseRunLock();
@@ -237,9 +266,9 @@ async function runHotel(hotel, report) {
 
   console.log('\n=================  SUMMARY  =================');
   for (const r of results) {
-    console.log(
-      ` ${r.ok ? '✅' : '❌'} ${r.hotel}  ${r.ok ? '→ ' + path.basename(r.file) : '(' + (r.reason || 'failed') + ')'}`
-    );
+    let line = ` ${r.ok ? '✅' : '❌'} ${r.hotel}  ${r.ok ? '→ ' + path.basename(r.file) : '(' + (r.reason || 'failed') + ')'}`;
+    if (r.upload) line += r.upload.ok ? `  ⇧ uploaded${r.upload.written != null ? ' (' + r.upload.written + ')' : ''}` : `  ⇧ upload failed (${r.upload.reason})`;
+    console.log(line);
   }
   console.log('============================================\n');
   process.exit(0);

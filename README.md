@@ -94,6 +94,48 @@ click SEARCH in the browser, then press ENTER — so it always works.
 
 ---
 
+## Push to the dashboard
+
+The generated CSVs upload to the Sales Dashboard's import API
+(`POST https://dashboard.bluekarmasecrets.com/api/import` — the same endpoint the
+production scraper uses). The **dashboard** extracts the data from the CSV itself;
+the scraper just sends the file plus `property`, `section` and `week_ending`.
+
+**Setup — once:**
+
+```bash
+copy config\dashboard.example.js config\dashboard.js
+```
+
+Put your dashboard Bearer token in `config/dashboard.js` (or set the
+`IMPORT_API_TOKEN` environment variable, or point `tokenFile` at your existing
+`C:\vhp-scraper\import_token.txt`). `config/dashboard.js` is **git-ignored**.
+
+Each hotel's dashboard `property` is in [`config/hotels.js`](config/hotels.js)
+(`bkubud → BKDU`, `bkseminyak → BKDS`, `bkvillage → BKV`); each report's `section`
+is in [`config/reports.js`](config/reports.js) (`yearly-forecast → B`).
+
+**Upload CSVs you've already generated:**
+
+```bash
+node src/push.js                                # yearly-forecast, all hotels (newest CSV each)
+node src/push.js yearly-forecast bkubud         # one hotel
+node src/push.js yearly-forecast --dry-run      # show EXACTLY what would be sent, send nothing
+node src/push.js yearly-forecast bkubud --once  # a single attempt, no retries (debugging)
+```
+
+**Or scrape and upload in one step:**
+
+```bash
+node src/run.js yearly-forecast --upload
+```
+
+It retries network / 429 / 5xx with backoff and fails loudly on a bad token or a
+rejected upload, so a broken upload is never silent. Start with `--dry-run` to confirm
+the property/section/file are right, then `--once` for the first real upload.
+
+---
+
 ## Keep the windows logged in (optional, recommended)
 
 VHP logs a window out after a stretch of inactivity. Run the keep-alive in its own
