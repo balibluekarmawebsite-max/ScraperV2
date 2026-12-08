@@ -29,7 +29,12 @@ const CAPTCHA_SEL = "input[data-cy='captcha-input-login'], input[placeholder*='c
 // hotelcode (@...) box and NOT the CAPTCHA box. We set the value via the native setter
 // + input/change/blur events so Vue's v-model actually updates (a plain .value
 // assignment would not). Password is matched reliably by type.
-const FILL_CREDS_JS = `(args) => {
+//
+// NOTE: this is a real FUNCTION, not a string. Passing a function (with an arg) to
+// page.evaluate serializes it and CALLS it in the browser with that arg. A string
+// arrow-function would instead be evaluated as an expression and NOT called, returning
+// a non-serializable function (undefined) — which was the "Cannot read 'userOk'" bug.
+const FILL_CREDS_FN = (args) => {
   const username = args[0], password = args[1];
   const vis = (e) => { try { const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1; } catch (_) { return false; } };
   const blob = (e) => ['data-cy','name','id','placeholder','aria-label','autocomplete'].map((a) => e.getAttribute(a) || '').join(' ').toLowerCase();
@@ -63,7 +68,7 @@ const FILL_CREDS_JS = `(args) => {
     userInfo = { dataCy: user.getAttribute('data-cy') || '', name: user.getAttribute('name') || '', placeholder: user.getAttribute('placeholder') || '', type: user.getAttribute('type') || 'text' };
   }
   return { userOk, passOk, userInfo };
-}`;
+};
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 const FRESH = () => ({ last_attempt: 0, failures: 0, disabled: false });
@@ -158,10 +163,13 @@ async function visible(loc) {
   try { return (await loc.count()) > 0 && (await loc.isVisible().catch(() => false)); } catch (_) { return false; }
 }
 
-// Fill username + password robustly in the browser. Returns { userOk, passOk, userInfo }.
+// Fill username + password robustly in the browser. ALWAYS returns an object
+// { userOk, passOk, userInfo } (never undefined), so callers can't crash on it.
 async function fillCreds(page, creds) {
-  try { return await page.evaluate(FILL_CREDS_JS, [creds.username, creds.password]); }
-  catch (_) { return { userOk: false, passOk: false, userInfo: null }; }
+  try {
+    const r = await page.evaluate(FILL_CREDS_FN, [creds.username, creds.password]);
+    return r && typeof r === 'object' ? r : { userOk: false, passOk: false, userInfo: null };
+  } catch (_) { return { userOk: false, passOk: false, userInfo: null }; }
 }
 
 // Click the LOG IN button a few robust ways; fall back to pressing Enter in the
