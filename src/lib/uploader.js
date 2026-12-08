@@ -188,11 +188,128 @@ async function uploadReportCsv({ filePath, property, section, source, weekEnding
   return uploadFile({ filePath, url: cfg.url, token: cfg.token, fields, requireOk: true, requireVia, uploadName, cfg });
 }
 
+// ---------------------------------------------------------------------------
+// Daily feeds (/api/daily/*) — a port of the Python scraper's daily pushes
+// (uploader.py.post_json + the pickup/cancellation file uploads).
+//
+//   pickup / cancellation  -> multipart CSV:   property [+ snapshotDate] + file
+//   reservation / departure -> aggregated JSON: { property, snapshotDate, ... }
+//
+// Unlike /api/import, these endpoints are IDEMPOTENT (upsert keyed by
+// property+snapshotDate) and do NOT return the { ok:true } shape — any real 2xx
+// counts as success. A 2xx that is the app's HTML shell (a cold start) is still
+// treated as transient and retried, exactly like the import path.
+// ---------------------------------------------------------------------------
+
+// The /api/daily/<feed> URL, derived from the configured /api/import URL so a
+// custom host (e.g. a staging dashboard) carries over automatically.
+function dailyUrl(cfg, feed) {
+  const base = (cfg && cfg.url) || DEFAULT_URL;
+  if (/\/api\/import\/?$/.test(base)) return base.replace(/\/api\/import\/?$/, `/api/daily/${feed}`);
+  try { const u = new URL(base); u.pathname = `/api/daily/${feed}`; return u.toString(); }
+  catch (_) { return `https://dashboard.bluekarmasecrets.com/api/daily/${feed}`; }
+}
+
+// One JSON POST. Returns { status, text, contentType } or throws a network Error.
+async function postJsonOnce(url, token, payload, timeout) {
+  if (typeof fetch !== 'function') {
+    throw new UploadError('this Node is too old for fetch — please use Node 18 or newer');
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeout);
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    const text = await resp.text();
+    return { status: resp.status, text, contentType: resp.headers.get('content-type') || '' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Upload a CSV to a file-taking daily feed: 'pickup' or 'cancellation'. pickup wants
+// property + snapshotDate + file; cancellation reads its dates from the file, so pass
+// snapshotDate only when the feed wants it. Idempotent endpoint -> accept any 2xx.
+async function uploadDailyCsv({ filePath, feed, property, snapshotDate = null, source = null, uploadName = null, cfg }) {
+  cfg = cfg || loadConfig();
+  if (!property) throw new UploadError('missing dashboard property (BKDS|BKDU|BKV)');
+  if (!feed) throw new UploadError('missing daily feed (pickup|cancellation)');
+  const fields = { property: String(property).toUpperCase() };
+  if (snapshotDate) fields.snapshotDate = snapshotDate;
+  if (source) fields.source = source;
+  return uploadFile({
+    filePath, url: dailyUrl(cfg, feed), token: cfg.token, fields,
+    requireOk: false, requireVia: null, uploadName, cfg,
+  });
+}
+
+// POST an aggregated JSON body to a daily feed: 'reservation' or 'departure'.
+// Idempotent -> accept any non-HTML 2xx. Retries network errors + 429/5xx + a
+// 2xx HTML cold start, mirroring uploadFile.
+async function uploadDailyJson({ feed, payload, cfg }) {
+  cfg = cfg || loadConfig();
+  if (!feed) throw new UploadError('missing daily feed (reservation|departure)');
+  if (!payload || !payload.property) throw new UploadError('daily JSON payload needs a property (BKDS|BKDU|BKV)');
+  if (!cfg.token) {
+    throw new UploadError('no dashboard token — set token in config/dashboard.js, or the IMPORT_API_TOKEN env var');
+  }
+  const url = dailyUrl(cfg, feed);
+  const backoffs = cfg.retryBackoffs || [];
+  const timings = [];
+  let attempt = 0;
+  const retryOrThrow = async (msg, status = null) => {
+    if (attempt <= backoffs.length) { await sleep(backoffs[attempt - 1]); return true; }
+    throw new UploadError(`${msg} -> ${url} after ${attempt} attempt(s) [${timings.join(', ')}]`, status);
+  };
+
+  for (;;) {
+    attempt += 1;
+    const t0 = Date.now();
+    let res;
+    try {
+      res = await postJsonOnce(url, cfg.token, payload, cfg.timeout);
+    } catch (e) {
+      if (e instanceof UploadError) throw e;
+      timings.push(`net-err ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+      await retryOrThrow(`network error (${e.message})`);
+      continue;
+    }
+
+    const { status, text, contentType } = res;
+    timings.push(`${status} ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+
+    if (status >= 200 && status < 300) {
+      const looksHtml = /html/i.test(contentType) || (text || '').trimStart().startsWith('<');
+      if (!looksHtml) {
+        let body = null;
+        try { body = JSON.parse(text); } catch (_) { body = null; }
+        const result = (body && typeof body === 'object') ? body : {};
+        result.ok = true; result._status = status; result._timings = timings;
+        return result;
+      }
+      const snippet = (text || '').slice(0, 140).replace(/[\r\n]+/g, ' ');
+      await retryOrThrow(`got ${status} but HTML not JSON (likely a cold start). First bytes: ${snippet}`, status);
+      continue;
+    }
+
+    const detail = errorDetail(status, text);
+    if (RETRY_STATUS.has(status)) { await retryOrThrow(`HTTP ${status} from dashboard (${detail})`, status); continue; }
+    throw new UploadError(`HTTP ${status} from dashboard (${url}): ${detail} [${timings.join(', ')}]`, status);
+  }
+}
+
 module.exports = {
   UploadError,
   loadConfig,
   weekEnding,
   uploadFile,
   uploadReportCsv,
+  dailyUrl,
+  uploadDailyCsv,
+  uploadDailyJson,
   DEFAULT_URL,
 };

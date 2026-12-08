@@ -10,7 +10,7 @@
     "close": "node src/close.js",
     "login": "node src/login.js",
     "start": "node src/run.js",
-    "test": "node test/parser.test.js && node test/cnn.test.js && node test/breaker.test.js && node test/uploader.test.js && node test/period.test.js",
+    "test": "node test/parser.test.js && node test/cnn.test.js && node test/breaker.test.js && node test/uploader.test.js && node test/period.test.js && node test/daily.test.js",
     "test:browser": "node test/fillcreds.browser.test.js",
     "push": "node src/push.js"
   },
