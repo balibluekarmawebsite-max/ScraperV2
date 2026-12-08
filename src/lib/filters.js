@@ -11,6 +11,8 @@
 // throw — the caller decides whether to carry on. VHP is a Vue/Quasar +
 // Element-UI SPA, so each step waits and verifies by reading the control back.
 
+const { isoDate, fmtVhp, resolveRange } = require('./daterange');
+
 const MONTH_CY = 'field-month';            // Element-UI month field, shows "MM/YYYY"
 const SEGMENT_CY = 'dropdown-segment-code'; // Quasar multi-select
 const DRAWER_TOGGLE = '.s-page-drawer__toggle';
@@ -330,6 +332,23 @@ async function applyFilters(page, filters) {
     }
   }
 
+  // date-type radio (e.g. cancellation's "Cancel Date") BEFORE the range, so the
+  // server filters on the right date column.
+  if (filters.dateMode) {
+    await setDateMode(page, filters.dateMode);
+  }
+
+  // V-Calendar "From - Until" range, resolved from the report's period spec
+  // (e.g. { days_back:1, include_today:false } = yesterday only). periodOk gates
+  // the upload just like the month picker does.
+  if (filters.period) {
+    const range = resolveRange(filters.period, new Date());
+    if (range) {
+      const dOk = await setDateRange(page, range.start, range.end);
+      periodOk = periodOk === null ? dOk : (periodOk && dOk);
+    }
+  }
+
   for (const [label, want] of Object.entries(filters.checkboxes || {})) {
     await setCheckbox(page, label, want);
   }
@@ -341,4 +360,210 @@ async function applyFilters(page, filters) {
   return { monthTag: tag, periodOk };
 }
 
-module.exports = { applyFilters, monthTarget, monthTag, ensureFilterPanelOpen };
+// ---------------------------------------------------------------------------
+// 5. date-type radio — e.g. cancellation's "Cancel Date" vs "Check-in Date".
+//    Ports vhp.py `_select_radio`/`select_date_mode`: match a Quasar role=radio
+//    by its accessible name, click it (or its inner bits), verify aria-checked.
+// ---------------------------------------------------------------------------
+async function setDateMode(page, label) {
+  await ensureFilterPanelOpen(page); // the radios live in the left filter panel
+  const want = norm(label);
+
+  // Primary: Playwright accessible-name match (stable across re-renders).
+  let radio = page.getByRole('radio', { name: new RegExp(escapeRe(label), 'i') }).first();
+  let found = false;
+  try { await radio.waitFor({ state: 'visible', timeout: 12000 }); found = true; } catch (_) { /* fall back */ }
+
+  // Fallback: scan every role=radio by aria-label / visible text.
+  if (!found) {
+    const radios = page.locator("[role='radio']");
+    const n = await radios.count();
+    for (let i = 0; i < n; i++) {
+      const el = radios.nth(i);
+      if (!(await el.isVisible().catch(() => false))) continue;
+      const al = norm((await el.getAttribute('aria-label').catch(() => '')) || '');
+      const tx = norm((await el.textContent().catch(() => '')) || '');
+      if (al === want || tx === want || (al && al.includes(want)) || (tx && tx.includes(want))) {
+        radio = el; found = true; break;
+      }
+    }
+  }
+  if (!found) { console.log(`    (date-mode) radio ${JSON.stringify(label)} NOT FOUND`); return false; }
+
+  const checked = async () => (await radio.getAttribute('aria-checked').catch(() => null)) === 'true';
+  if (await checked()) { console.log(`    (date-mode) ${JSON.stringify(label)} already selected`); return true; }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    for (const c of [radio, radio.locator('.q-radio__inner').first(), radio.locator('.q-radio__bg').first()]) {
+      try {
+        if ((await c.count()) && (await c.isVisible().catch(() => false))) {
+          await c.click({ force: true });
+          await page.waitForTimeout(400);
+        }
+      } catch (_) { /* try next click target */ }
+      if (await checked()) { console.log(`    (date-mode) ${JSON.stringify(label)} selected`); return true; }
+    }
+  }
+  const ok = await checked();
+  console.log(`    (date-mode) ${JSON.stringify(label)} -> ${ok ? 'selected' : 'NOT selected'}`);
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 6. V-Calendar date RANGE picker — the "From - Until" field on cancellation /
+//    reservation. Ports vhp.py's V-Calendar helpers: read the visible panes'
+//    titles (".vc-title" = e.g. "November 2026"), page with the month arrows,
+//    and click a day by its exact cell class (".id-YYYY-MM-DD.in-month").
+//    VHP shows dates DD/MM/YY; we verify the field reads back start & end.
+// ---------------------------------------------------------------------------
+const DATE_CY = 'field-date'; // config.py's data-cy for the cancellation date field
+const VC_MONTHS = ['january', 'february', 'march', 'april', 'may', 'june',
+  'july', 'august', 'september', 'october', 'november', 'december'];
+
+// The months currently shown, each as (year*12 + month) so they compare as ints.
+async function vcDisplayedMonths(page) {
+  const titles = page.locator('.vc-title');
+  const n = await titles.count();
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const words = ((await titles.nth(i).textContent().catch(() => '')) || '').trim().split(/\s+/);
+    if (words.length >= 2) {
+      const mi = VC_MONTHS.indexOf(words[0].toLowerCase());
+      const yr = Number(words[words.length - 1]);
+      if (mi >= 0 && Number.isFinite(yr)) out.push(yr * 12 + (mi + 1));
+    }
+  }
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+
+async function vcClickArrow(page, dir) {
+  const sels = dir === 'left'
+    ? ['.vc-arrow.is-left', '.vc-prev', "[class*='vc-arrow'][class*='left']"]
+    : ['.vc-arrow.is-right', '.vc-next', "[class*='vc-arrow'][class*='right']"];
+  for (const s of sels) {
+    const el = page.locator(s).first();
+    try {
+      if ((await el.count()) && (await el.isVisible().catch(() => false))) {
+        await el.click({ force: true });
+        return true;
+      }
+    } catch (_) { /* try next selector */ }
+  }
+  return false;
+}
+
+// Click one day. Pages left/right until the target month is on screen, then
+// clicks the in-month cell for that exact date.
+async function clickVcDay(page, date, maxNav = 30) {
+  const iso = isoDate(date);
+  const wantYM = date.getFullYear() * 12 + (date.getMonth() + 1);
+  const inner = page.locator(`.id-${iso}.in-month .vc-day-content`).first();
+  const cell = page.locator(`.id-${iso}.in-month`).first();
+  for (let i = 0; i < maxNav; i++) {
+    const shown = await vcDisplayedMonths(page);
+    if (shown.length) {
+      if (wantYM < shown[0]) { await vcClickArrow(page, 'left'); }
+      else if (wantYM > shown[shown.length - 1]) { await vcClickArrow(page, 'right'); }
+      else {
+        if ((await inner.count()) && (await inner.isVisible().catch(() => false))) { await inner.click({ force: true }); return true; }
+        if ((await cell.count()) && (await cell.isVisible().catch(() => false))) { await cell.click({ force: true }); return true; }
+      }
+    }
+    await page.waitForTimeout(400);
+  }
+  if (await inner.count()) { await inner.click({ force: true }).catch(() => {}); return true; }
+  return false;
+}
+
+// Find the date field and click it open; returns the field locator (for
+// reading the value back) or null. Prefers the documented data-cy, then any
+// q-field whose input value already looks like a DD/MM/YY date.
+async function openDateField(page) {
+  let field = page.locator(`[data-cy='${DATE_CY}']`).first();
+  if (!(await field.count()) || !(await field.isVisible().catch(() => false))) {
+    field = null;
+    const qfields = page.locator('.q-field');
+    const n = await qfields.count();
+    for (let i = 0; i < n; i++) {
+      const qf = qfields.nth(i);
+      if (!(await qf.isVisible().catch(() => false))) continue;
+      const v = (await qf.locator('input').first().inputValue().catch(() => '')) || '';
+      if (/\d{1,2}\/\d{1,2}\/\d{2,4}/.test(v)) { field = qf; break; }
+    }
+  }
+  if (!field) return null;
+  for (const op of [
+    field.locator('.q-field__append .q-icon').first(),
+    field.locator("i[class*='calendar']").first(),
+    field.locator('.q-field__control').first(),
+    field.locator('input').first(),
+    field,
+  ]) {
+    try {
+      if ((await op.count()) && (await op.isVisible().catch(() => false))) {
+        await op.click({ force: true });
+        await page.waitForTimeout(800);
+        if (await page.locator('.vc-day, .q-date').first().count()) return field;
+      }
+    } catch (_) { /* try next opener */ }
+  }
+  return field;
+}
+
+// All DD/MM/YY tokens inside the field (its inputs, else its text).
+async function dateFieldValue(field) {
+  try {
+    const vals = [];
+    const self = await field.inputValue().catch(() => null); // field might BE the input
+    if (self) vals.push(self.trim());
+    const inputs = field.locator('input');
+    const n = await inputs.count();
+    for (let i = 0; i < n; i++) {
+      const v = ((await inputs.nth(i).inputValue().catch(() => '')) || '').trim();
+      if (v && !vals.includes(v)) vals.push(v);
+    }
+    if (vals.length) return vals.join(' ');
+    return ((await field.textContent().catch(() => '')) || '').replace(/\s+/g, ' ').trim();
+  } catch (_) { return ''; }
+}
+
+function dmyKey(d) { return [d.getDate(), d.getMonth() + 1, d.getFullYear() % 100].join('/'); }
+function rangeMatches(shown, start, end) {
+  const found = new Set();
+  const re = /(\d{1,2})\/(\d{1,2})\/(\d{2,4})/g;
+  let m;
+  while ((m = re.exec(shown || '')) !== null) found.add([Number(m[1]), Number(m[2]), Number(m[3]) % 100].join('/'));
+  return found.has(dmyKey(start)) && found.has(dmyKey(end));
+}
+
+// Set the "From - Until" range by clicking start then end in the V-Calendar.
+// start === end (cancellation = yesterday only) just clicks the same day twice.
+async function setDateRange(page, start, end) {
+  await ensureFilterPanelOpen(page);
+  const field = await openDateField(page);
+  if (!field) { console.log('    (date) no Date field found'); return false; }
+
+  const opened = await page.locator('.vc-day').first().waitFor({ state: 'visible', timeout: 5000 })
+    .then(() => true).catch(() => false);
+  if (!opened) {
+    console.log('    (date) V-Calendar did not open (no .vc-day) — unsupported picker');
+    await closeOverlays(page);
+    return false;
+  }
+  await page.waitForTimeout(700); // let the panes settle
+
+  if (!(await clickVcDay(page, start))) console.log(`    (date) could not click start ${isoDate(start)}`);
+  await page.waitForTimeout(600);
+  if (!(await clickVcDay(page, end))) console.log(`    (date) could not click end ${isoDate(end)}`);
+  await page.waitForTimeout(500);
+  await closeOverlays(page);
+
+  const shown = await dateFieldValue(field);
+  const ok = rangeMatches(shown, start, end);
+  console.log(`    (date) want ${fmtVhp(start)} - ${fmtVhp(end)} | field shows: ${shown || '(blank)'} -> ${ok ? 'OK' : 'NOT verified'}`);
+  return ok;
+}
+
+module.exports = {
+  applyFilters, monthTarget, monthTag, ensureFilterPanelOpen,
+  setDateMode, setDateRange,
+};

@@ -17,10 +17,16 @@ const hotels = require('../config/hotels');
 const reports = require('../config/reports');
 const { connect, cdpAlive, spawnDetached } = require('./lib/browser');
 const { waitForEnter } = require('./lib/prompt');
+const { applyFilters } = require('./lib/filters');
 
 const POS = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const FLAGS = process.argv.slice(2).filter((a) => a.startsWith('--'));
 const target = POS[0] || 'cancellation';
 const hotelCode = POS[1] || 'bkseminyak';
+// --filter: before SEARCH, set the date-mode radio + date range (for cancellation:
+// "Cancel Date" = yesterday), so we both validate the picker AND capture the real
+// filtered data call. Without it, the probe uses VHP's default filters.
+const DO_FILTER = FLAGS.includes('--filter') || FLAGS.includes('--set-date');
 
 // Pages we haven't wired yet, by short name (so you don't have to paste the URL).
 const SHORTCUTS = {
@@ -81,7 +87,10 @@ const MAX_EVENTS = 80;
     const ct = resp.headers()['content-type'] || '';
     const ev = { kind: 'resp', status: resp.status(), ct, url: u, snippet: '' };
     try {
-      if (/json|text/i.test(ct)) ev.snippet = (await resp.text()).slice(0, 700);
+      // Data endpoints get a much longer snippet so we see a FULL row's schema
+      // (e.g. cancellation's resCancelled1Custom, incl. the cancel-date field).
+      const cap = /Custom|annualFcast|resCancelled|Prepare|List/i.test(u) ? 4000 : 700;
+      if (/json|text/i.test(ct)) ev.snippet = (await resp.text()).slice(0, cap);
     } catch (_) { /* body not available */ }
     events.push(ev);
   });
@@ -99,6 +108,34 @@ const MAX_EVENTS = 80;
     await waitForEnter('     (log in, reach the report, then ENTER) ...');
     await page.goto(url, { waitUntil: 'domcontentloaded' }).catch(() => {});
     await page.waitForTimeout(3000);
+  }
+
+  // --filter: set the date-mode radio + date range before SEARCH, and first dump
+  // the radios so we learn their exact labels in one shot.
+  if (DO_FILTER) {
+    await page.locator("[role='radio']").first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
+    try {
+      const radios = page.locator("[role='radio']");
+      const rn = await radios.count();
+      const seen = [];
+      for (let i = 0; i < rn; i++) {
+        const el = radios.nth(i);
+        if (!(await el.isVisible().catch(() => false))) continue;
+        const al = (await el.getAttribute('aria-label').catch(() => '')) || '';
+        const tx = ((await el.textContent().catch(() => '')) || '').replace(/\s+/g, ' ').trim();
+        seen.push(al ? `${al}${tx && tx !== al ? ` (${tx})` : ''}` : tx);
+      }
+      console.log(`  🔘 date-mode radios on page: ${JSON.stringify(seen)}`);
+    } catch (_) { /* inventory is best-effort */ }
+
+    const isCancel = /cancel/i.test(url) || target === 'cancellation';
+    const spec = isCancel
+      ? { dateMode: 'Cancel Date', period: { days_back: 1, include_today: false } }
+      : { period: { days_back: 1, include_today: false } };
+    console.log(`  🗓  applying filter: ${JSON.stringify(spec)}`);
+    const fr = await applyFilters(page, spec);
+    console.log(`  → filter result: ${JSON.stringify(fr)}`);
+    await page.waitForTimeout(800);
   }
 
   // Click SEARCH to fire the data call (best-effort — some pages auto-load).
