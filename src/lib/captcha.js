@@ -1,36 +1,48 @@
 // captcha.js — grab VHP's login CAPTCHA from the page and read it with the CNN.
 //
-// VHP paints the 6 digits on a <canvas> (~150x40) just LEFT of the "Enter CAPTCHA"
-// input. We locate that canvas, read its pixels straight out of the browser (draw it
-// onto a 150x40 canvas, getImageData, take the R channel), and hand that to the CNN.
-// Reading pixels in-page means no PNG decoder / image library is needed in Node.
+// VHP shows the 6 CAPTCHA digits as an IMAGE just LEFT of the "Enter CAPTCHA" input.
+// That image may be a <canvas> OR an <img> (data-URL / same-origin PNG) depending on
+// the VHP build, so we look at BOTH. (Reading only <canvas> was a bug: if VHP uses an
+// <img>, we'd grab some unrelated canvas and the CNN would confidently misread it.)
+// We locate the image nearest-and-left-of the CAPTCHA input, draw it onto a 150x40
+// canvas, read the R channel, and hand that to the CNN — so no PNG decoder is needed
+// in Node.
 const cnn = require('./captchaCnn');
 
-// Runs IN THE BROWSER. Returns the CAPTCHA as a 150x40 R-channel array (length
-// 6000, row-major), or null. Mirrors captcha._find_captcha_image: prefer the canvas
-// on the same row as the CAPTCHA input and to its left; else the widest canvas.
-const GRAB_JS = `(() => {
+// Shared in-browser snippet: sets `target` to the CAPTCHA image element (a <canvas>
+// or a loaded <img>), or null. Prefers the image on the CAPTCHA input's row and to
+// its left; else the widest wide-enough image. Also defines vis()/W() for callers.
+const FIND_SRC = `
   const vis = (e) => { try { const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1; } catch (_) { return false; } };
-  const wide = (c) => c.getBoundingClientRect().width;
-  const input = Array.from(document.querySelectorAll("input[data-cy='captcha-input-login'], input[placeholder*='captcha' i], input[name*='captcha' i]")).find(vis) || null;
-  let canvases = Array.from(document.querySelectorAll('canvas')).filter((c) => vis(c) && wide(c) >= 40);
+  const W = (e) => e.getBoundingClientRect().width;
+  const imgOk = (e) => e.tagName !== 'IMG' || (e.complete && e.naturalWidth > 0);
+  const sources = Array.from(document.querySelectorAll('canvas, img')).filter((e) => vis(e) && imgOk(e) && W(e) >= 40);
+  const capInput = Array.from(document.querySelectorAll("input[data-cy='captcha-input-login'], input[placeholder*='captcha' i], input[name*='captcha' i]")).find(vis) || null;
   let target = null;
-  if (input && canvases.length) {
-    const ir = input.getBoundingClientRect();
+  if (capInput && sources.length) {
+    const ir = capInput.getBoundingClientRect();
     const iy = ir.top + ir.height / 2, ix = ir.left, ih = ir.height;
-    const rowLeft = canvases.filter((c) => {
-      const r = c.getBoundingClientRect();
+    const rowLeft = sources.filter((e) => {
+      const r = e.getBoundingClientRect();
       const cy = r.top + r.height / 2;
       return Math.abs(cy - iy) <= Math.max(ih, 24) && r.left < ix;
     });
-    if (rowLeft.length) target = rowLeft.reduce((a, b) => (wide(b) > wide(a) ? b : a));
+    if (rowLeft.length) target = rowLeft.reduce((a, b) => (W(b) > W(a) ? b : a));
   }
-  if (!target && canvases.length) target = canvases.reduce((a, b) => (wide(b) > wide(a) ? b : a));
+  if (!target && sources.length) target = sources.reduce((a, b) => (W(b) > W(a) ? b : a));
+`;
+
+// Runs IN THE BROWSER. Returns the CAPTCHA as a 150x40 R-channel array (length 6000,
+// row-major), or null. High-quality downscale to match PIL's resize on the trained
+// model's inputs.
+const GRAB_JS = `(() => {
+  ${FIND_SRC}
   if (!target) return null;
   try {
     const tmp = document.createElement('canvas');
     tmp.width = 150; tmp.height = 40;
     const ctx = tmp.getContext('2d');
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(target, 0, 0, 150, 40);
     const data = ctx.getImageData(0, 0, 150, 40).data; // RGBA, row-major
     const r = new Array(6000);
@@ -39,23 +51,21 @@ const GRAB_JS = `(() => {
   } catch (_) { return null; } // tainted canvas / read failure
 })()`;
 
-// Click VHP's small "refresh CAPTCHA" control (just left of the digit canvas) to load
-// a NEW image WITHOUT reloading the page or submitting. Returns true if the canvas
-// pixels actually changed. Best-effort; used to avoid submitting a low-confidence read.
+// Click VHP's small "refresh CAPTCHA" control (just left of the image) to load a NEW
+// image WITHOUT reloading the page or submitting. Returns true if it clicked something.
+// Best-effort; used to avoid submitting a low-confidence read.
 const REFRESH_JS = `(() => {
-  const vis = (e) => { try { const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1; } catch (_) { return false; } };
-  const canvases = Array.from(document.querySelectorAll('canvas')).filter((c) => vis(c) && c.getBoundingClientRect().width >= 40);
-  if (!canvases.length) return false;
-  const canvas = canvases.reduce((a, b) => (b.getBoundingClientRect().width > a.getBoundingClientRect().width ? b : a));
-  const cr = canvas.getBoundingClientRect();
+  ${FIND_SRC}
+  if (!target) return false;
+  const cr = target.getBoundingClientRect();
   const cmid = cr.top + cr.height / 2, cx = cr.left;
-  const btns = Array.from(document.querySelectorAll("button, .q-btn, [role='button']"));
+  const btns = Array.from(document.querySelectorAll("button, .q-btn, [role='button'], .q-icon, i"));
   for (const b of btns) {
     if (!vis(b)) continue;
     const r = b.getBoundingClientRect();
     const bmid = r.top + r.height / 2;
-    // small, same row, just to the LEFT of the digit canvas (the refresh icon)
-    if (r.width > 0 && r.width <= 60 && r.left < cx && cx - r.left < 90 && Math.abs(bmid - cmid) <= 28) {
+    // small, same row, just to the LEFT of the image (the refresh icon)
+    if (r.width > 0 && r.width <= 60 && r.left < cx && cx - r.left < 110 && Math.abs(bmid - cmid) <= 28) {
       b.click();
       return true;
     }

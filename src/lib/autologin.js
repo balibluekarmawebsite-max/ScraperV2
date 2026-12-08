@@ -19,10 +19,51 @@ const { PROFILES_DIR } = require('./browser');
 const captcha = require('./captcha');
 const AL = require('../../config/autologin');
 
-const USER_SEL = "input[data-cy='username-input-login'], input[placeholder='Username'], input[name='username']";
 const PASS_SEL = "input[data-cy='password-input-login'], input[type='password']";
 const CAPTCHA_SEL = "input[data-cy='captcha-input-login'], input[placeholder*='captcha' i]";
-const SUBMIT_SEL = "button[data-cy='btn-submit'], button[type='submit']";
+
+// VHP's "Username" is a floating LABEL, not a placeholder attribute, and the field has
+// no stable data-cy/name to select on — so a CSS selector for it misses (that's why
+// username came back empty while password filled). We instead find it in the browser
+// the way the Python scraper does: the first visible text input that is NOT the
+// hotelcode (@...) box and NOT the CAPTCHA box. We set the value via the native setter
+// + input/change/blur events so Vue's v-model actually updates (a plain .value
+// assignment would not). Password is matched reliably by type.
+const FILL_CREDS_JS = `(args) => {
+  const username = args[0], password = args[1];
+  const vis = (e) => { try { const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1; } catch (_) { return false; } };
+  const blob = (e) => ['data-cy','name','id','placeholder','aria-label','autocomplete'].map((a) => e.getAttribute(a) || '').join(' ').toLowerCase();
+  const setVal = (el, v) => {
+    const d = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (d && d.set) d.set.call(el, v); else el.value = v;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+  };
+  const isHotelcode = (e) => /hotel|property|outlet|tenant/.test(blob(e)) || (e.value || '').charAt(0) === '@';
+  const isCaptcha = (e) => /captcha/.test(blob(e));
+  const skip = ['password','checkbox','radio','hidden','button','submit','file','image','range','color'];
+
+  const pass = Array.from(document.querySelectorAll("input[type='password']")).find(vis) || null;
+  let passOk = false;
+  if (pass) { setVal(pass, password); passOk = true; }
+
+  let user = Array.from(document.querySelectorAll("input[data-cy='username-input-login'], input[name='username']")).find(vis) || null;
+  if (!user) {
+    user = Array.from(document.querySelectorAll('input')).find((e) => {
+      if (!vis(e)) return false;
+      if (skip.includes((e.getAttribute('type') || 'text').toLowerCase())) return false;
+      return !isHotelcode(e) && !isCaptcha(e);
+    }) || null;
+  }
+  let userOk = false, userInfo = null;
+  if (user) {
+    setVal(user, username);
+    userOk = true;
+    userInfo = { dataCy: user.getAttribute('data-cy') || '', name: user.getAttribute('name') || '', placeholder: user.getAttribute('placeholder') || '', type: user.getAttribute('type') || 'text' };
+  }
+  return { userOk, passOk, userInfo };
+}`;
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 const FRESH = () => ({ last_attempt: 0, failures: 0, disabled: false });
@@ -117,6 +158,29 @@ async function visible(loc) {
   try { return (await loc.count()) > 0 && (await loc.isVisible().catch(() => false)); } catch (_) { return false; }
 }
 
+// Fill username + password robustly in the browser. Returns { userOk, passOk, userInfo }.
+async function fillCreds(page, creds) {
+  try { return await page.evaluate(FILL_CREDS_JS, [creds.username, creds.password]); }
+  catch (_) { return { userOk: false, passOk: false, userInfo: null }; }
+}
+
+// Click the LOG IN button a few robust ways; fall back to pressing Enter in the
+// CAPTCHA box (VHP submits the form on Enter). Returns true if a submit was triggered.
+async function clickSubmit(page, cap) {
+  const tries = [
+    () => page.locator("button[data-cy='btn-submit'], button[type='submit']"),
+    () => page.getByRole('button', { name: /log\s*in|sign\s*in|masuk|login/i }),
+    () => page.locator('button:has-text("LOG IN"), button:has-text("Login"), button:has-text("Sign In")'),
+  ];
+  for (const make of tries) {
+    try {
+      const loc = make().first();
+      if ((await loc.count()) > 0 && (await loc.isVisible())) { await loc.click({ timeout: 3000 }); return true; }
+    } catch (_) { /* next strategy */ }
+  }
+  try { await cap.press('Enter'); return true; } catch (_) { return false; }
+}
+
 // Confirm a POSITIVE logged-in state. This gate is load-bearing for the circuit
 // breaker: it is the ONLY thing that clears a recorded failure, so a false "logged
 // in" would erase failures and let auto-login hammer the account. So we don't trust
@@ -186,17 +250,19 @@ async function attemptAutoLogin(page, hotel, report) {
     await page.waitForTimeout(400);
   }
   if (!(await visible(pass)) || !(await visible(cap))) { log('login form / CAPTCHA box not found'); return false; }
-  const user = page.locator(USER_SEL).first();
-  const submit = page.locator(SUBMIT_SEL).first();
 
   // Never fight a human already typing the CAPTCHA.
   if (await captcha.captchaBoxHasText(page)) { log('CAPTCHA box already has text — a human is logging in; backing off'); return false; }
 
-  // Fill username/password EXACTLY (fill clears first, so no autofill concatenation).
-  try {
-    if (await visible(user)) await user.fill(creds.username);
-    await pass.fill(creds.password);
-  } catch (e) { log(`could not fill username/password: ${e.message}`); return false; }
+  // Fill username + password (robust username finder; Vue-safe value set). If the
+  // username field can't be found, STOP and hand to a human — submitting with an empty
+  // username is a guaranteed failed login and would waste a circuit-breaker attempt.
+  {
+    const f = await fillCreds(page, creds);
+    if (!f.passOk) { log('could not find the password field — handing to a human'); return false; }
+    if (!f.userOk) { log('username field not found — handing to a human (run `node src/debug-login.js ' + code + '` to inspect the form)'); return false; }
+    log(`filled username [${f.userInfo.dataCy || f.userInfo.name || f.userInfo.placeholder || f.userInfo.type}] + password`);
+  }
 
   // Read the CAPTCHA; if not confident, REFRESH (new image, no submit) and re-read.
   let digits = null;
@@ -218,14 +284,13 @@ async function attemptAutoLogin(page, hotel, report) {
   const { st, persisted } = recordFailure(code);
   if (!persisted) { log('could not save breaker state (disk full/locked?) — NOT submitting'); return false; }
 
-  // Re-assert creds right before submit (in case the browser re-autofilled), then
-  // fill the CAPTCHA and submit.
+  // Re-assert creds right before submit (in case VHP re-autofilled/cleared a field),
+  // then fill the CAPTCHA and submit.
   try {
-    if (await visible(user)) await user.fill(creds.username);
-    await pass.fill(creds.password);
+    await fillCreds(page, creds);
     await cap.fill(digits);
-    if (await visible(submit)) await submit.click();
-    else await cap.press('Enter');
+    const clicked = await clickSubmit(page, cap);
+    if (!clicked) { log('could not find the LOG IN button to submit'); return false; }
   } catch (e) { log(`could not submit the login: ${e.message}`); return false; }
 
   if (await confirmLoggedIn(page, report)) {
