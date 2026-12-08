@@ -307,6 +307,7 @@ async function attemptAutoLogin(page, hotel, report) {
 
 module.exports = {
   attemptAutoLogin,
+  fillCreds, // used by src/test-fill.js (safe, no-submit validation)
   // exported for the safety unit test:
   captchaBlocked,
   recordFailure,
