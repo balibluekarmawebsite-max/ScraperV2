@@ -30,6 +30,11 @@ module.exports = {
     metaFromPrepare: yearly.metaFromPrepare,
     parse: yearly.parse,
     section: 'B',
+    // The window MUST start at January. If VHP's month filter fails, the capture
+    // is rejected (never saved under the normal name, never uploaded) instead of
+    // sending a wrong-period file to the dashboard, which keys section B by month
+    // name. Mirrors the production scraper's period_required. See src/lib/period.js.
+    periodRequired: true,
     filters: {
       monthPicker: 'calendar_year',           // -> January of the current year
       checkboxes: { 'Show Revenue': true },

@@ -19,10 +19,11 @@ const hotels = require('../config/hotels');
 const reports = require('../config/reports');
 const { connect, spawnDetached, cdpAlive, OUTPUT_DIR } = require('./lib/browser');
 const { waitForEnter } = require('./lib/prompt');
-const { applyFilters } = require('./lib/filters');
+const { applyFilters, monthTarget } = require('./lib/filters');
 const { acquireRunLock, touchRunLock, releaseRunLock } = require('./lib/lock');
 const { attemptAutoLogin } = require('./lib/autologin');
 const { uploadReportCsv, loadConfig, weekEnding } = require('./lib/uploader');
+const { monthNameToNum, monthNumToName, windowStatus } = require('./lib/period');
 
 // Positional args = report key then hotel codes. Flags: --upload (push each saved CSV
 // to the dashboard), --once (single upload attempt, no retries).
@@ -150,8 +151,15 @@ async function runHotel(hotel, report) {
 
   let saved = false;
   let savedFile = null;
+  let rejected = false;    // set if the period gate refuses a wrong-window capture
   let prepareMeta = {};
   let filterTag = null;
+  let periodOk = null;     // month-picker set+verify result (null = unknown / not tried)
+  // The month this report's window MUST start at (e.g. January for calendar_year),
+  // or null if the report has no month filter.
+  const periodTarget = (report.filters && report.filters.monthPicker)
+    ? monthTarget(report.filters.monthPicker)
+    : null;
   // When a report defines filters, we must NOT capture VHP's default-month auto-load
   // — we wait until the filters are applied and we've clicked SEARCH. `armed` gates
   // that. Reports with no filters keep the old behavior (capture the first response).
@@ -168,19 +176,45 @@ async function runHotel(hotel, report) {
         prepareMeta = report.metaFromPrepare ? report.metaFromPrepare(j) : {};
       } catch (_) { /* ignore */ }
     }
-    if (saved || !armed) return;
+    if (saved || rejected || !armed) return;
     if (url.includes(report.captureUrl) && !(report.excludeUrl && url.includes(report.excludeUrl))) {
       try {
         const text = await resp.text();
         console.log(`  ✅ captured data (${text.length} chars)`);
         const json = JSON.parse(text);
-        const { csv } = report.parse(json);
+        const { csv, months } = report.parse(json);
+
+        // PERIOD GATE (mirrors the production scraper's period_required). The
+        // dashboard keys section B by month NAME and the CSV carries no year, so
+        // an import is only correct if the window actually STARTS at the intended
+        // month. VHP's month filter is flaky; when it fails VHP returns its
+        // current-month default window. Verify against the data VHP ACTUALLY
+        // returned — and never save (under the normal name) or upload a wrong one.
+        if (report.periodRequired && periodTarget) {
+          const actual = monthNameToNum(months && months[0]);
+          const st = windowStatus(periodTarget.month, actual, periodOk);
+          if (!st.ok) {
+            rejected = true;
+            console.log(`  ⛔ REJECTED wrong period: ${st.reason}.`);
+            console.log('     The month filter did not stick; not saving a normal CSV, so it can never be uploaded.');
+            try {
+              const qdir = path.join(OUTPUT_DIR, 'rejected');
+              fs.mkdirSync(qdir, { recursive: true });
+              const mark = actual != null ? monthNumToName(actual) : 'unknown';
+              const qfile = path.join(qdir, `${report.key}_${hotel.code}_${stamp()}_START-${mark}_REJECTED.csv`);
+              fs.writeFileSync(qfile, '﻿' + csv, 'utf8');
+              console.log(`     a copy was saved for inspection: ${qfile}`);
+            } catch (_) { /* inspection copy is best-effort */ }
+            return;
+          }
+        }
+
         // Name the file by the INTENDED period (from the filter spec) first, so a
-        // calendar-year export is "..._012026.csv" even if VHP's Prepare call
-        // reported the old default month.
-        const monthTag = filterTag || prepareMeta.fromMonth || stamp();
+        // calendar-year export is "..._012026.csv". (Safe now that the window above
+        // is verified to actually start at that month.)
+        const monthTagStr = filterTag || prepareMeta.fromMonth || stamp();
         fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-        savedFile = path.join(OUTPUT_DIR, `${report.key}_${hotel.code}_${monthTag}.csv`);
+        savedFile = path.join(OUTPUT_DIR, `${report.key}_${hotel.code}_${monthTagStr}.csv`);
         fs.writeFileSync(savedFile, '﻿' + csv, 'utf8'); // BOM so Excel reads UTF-8
         saved = true;
         console.log(`  💾 saved: ${savedFile}`);
@@ -201,30 +235,33 @@ async function runHotel(hotel, report) {
     try {
       const res = await applyFilters(page, report.filters);
       filterTag = res.monthTag;
+      periodOk = res.periodOk;
     } catch (e) {
-      console.log('  ⚠️  filter error (continuing with VHP defaults):', e.message);
+      periodOk = false; // filters threw -> treat the window as unverified; the data gate still checks it
+      console.log('  ⚠️  filter error (the window will be checked against the data):', e.message);
     }
     armed = true;
   }
 
   // Trigger the report if the data hasn't already arrived during load.
-  if (!saved) {
+  if (!saved && !rejected) {
     const clicked = await tryClickSearch(page);
     console.log(clicked ? '  → clicked SEARCH, waiting for data...' : '  → could not find SEARCH automatically.');
-    for (let i = 0; i < 40 && !saved; i++) await page.waitForTimeout(500); // up to 20s
+    for (let i = 0; i < 40 && !saved && !rejected; i++) await page.waitForTimeout(500); // up to 20s
   }
 
   // Manual fallback: let the user click SEARCH themselves.
-  if (!saved) {
+  if (!saved && !rejected) {
     console.log('  Set the filters and click SEARCH in the browser window,');
     await waitForEnter('  then press ENTER here...');
-    for (let i = 0; i < 20 && !saved; i++) await page.waitForTimeout(500); // up to 10s
+    for (let i = 0; i < 20 && !saved && !rejected; i++) await page.waitForTimeout(500); // up to 10s
   }
 
   // Disconnect but LEAVE THE WINDOW OPEN. Over CDP, browser.close() only drops the
   // connection — the Chrome process stays up, still logged in, ready for next time.
   await browser.close().catch(() => {});
   if (saved) return { ok: true, file: savedFile };
+  if (rejected) { console.log('  ❌ wrong-period data was rejected (not saved for upload).'); return { ok: false, reason: 'period-unverified' }; }
   console.log('  ❌ no data captured.');
   return { ok: false, reason: 'no-data' };
 }
@@ -271,5 +308,9 @@ async function runHotel(hotel, report) {
     console.log(line);
   }
   console.log('============================================\n');
-  process.exit(0);
+
+  // Exit non-zero if any targeted hotel's scrape failed, or (under --upload) its
+  // upload failed — so a scheduler can tell a bad run from a good one.
+  const allOk = results.every((r) => r.ok && (!r.upload || r.upload.ok));
+  process.exit(allOk ? 0 : 1);
 })();

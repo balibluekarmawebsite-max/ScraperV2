@@ -316,15 +316,16 @@ function escapeRe(s) {
 // orchestrator: apply a whole `filters` spec, return the month tag (or null)
 // ---------------------------------------------------------------------------
 async function applyFilters(page, filters) {
-  if (!filters) return { monthTag: null };
+  if (!filters) return { monthTag: null, periodOk: null };
   console.log('  ⚙️  applying report filters...');
   console.log(`    (panel) ${await ensureFilterPanelOpen(page)}`);
 
   let tag = null;
+  let periodOk = null; // whether the month picker was set AND verified (null = no month filter)
   if (filters.monthPicker) {
     const target = monthTarget(filters.monthPicker);
     if (target) {
-      await setMonthPicker(page, target);
+      periodOk = await setMonthPicker(page, target); // propagated so the caller can gate on a wrong window
       tag = monthTag(target); // name the file by the intended period, deterministically
     }
   }
@@ -337,7 +338,7 @@ async function applyFilters(page, filters) {
     await segmentUntick(page, filters.segmentUntick);
   }
 
-  return { monthTag: tag };
+  return { monthTag: tag, periodOk };
 }
 
 module.exports = { applyFilters, monthTarget, monthTag, ensureFilterPanelOpen };
