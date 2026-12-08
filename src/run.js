@@ -22,7 +22,7 @@ const { waitForEnter } = require('./lib/prompt');
 const { applyFilters, monthTarget } = require('./lib/filters');
 const { acquireRunLock, touchRunLock, releaseRunLock } = require('./lib/lock');
 const { attemptAutoLogin } = require('./lib/autologin');
-const { uploadReportCsv, loadConfig, weekEnding } = require('./lib/uploader');
+const { uploadReportCsv, uploadDailyCsv, loadConfig, weekEnding } = require('./lib/uploader');
 const { monthNameToNum, monthNumToName, windowStatus } = require('./lib/period');
 
 // Positional args = report key then hotel codes. Flags: --upload (push each saved CSV
@@ -36,14 +36,51 @@ const HOTEL_FILTER = POSITIONAL.slice(1);
 
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
 
+// Today's LOCAL date as YYYY-MM-DD — the `snapshotDate` the daily feeds are keyed by
+// (matches the production scraper's date.today() on the always-on PC, Bali time).
+const today = () => {
+  const d = new Date();
+  const z = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+};
+
 // Upload a saved CSV to the dashboard (only when run with --upload). Never throws — a
 // failed upload is reported but doesn't abort the run (the CSV is already on disk).
 async function pushToDashboard(hotel, report, file) {
   if (!hotel.property) { console.log(`  ⚠️  ${hotel.code}: no dashboard 'property' in config/hotels.js — not uploading`); return { ok: false, reason: 'no-property' }; }
-  if (!report.section) { console.log(`  ⚠️  ${report.key}: no dashboard 'section' — not uploading`); return { ok: false, reason: 'no-section' }; }
   const cfg = loadConfig();
   if (ONCE) cfg.retryBackoffs = [];
   if (!cfg.token) { console.log(`  ⚠️  ${hotel.code}: no dashboard token (config/dashboard.js) — not uploading`); return { ok: false, reason: 'no-token' }; }
+
+  // DAILY FEED path: a report carrying a `daily` marker posts to /api/daily/<feed>
+  // (idempotent upsert keyed by property + snapshotDate), NOT Section B/C /api/import.
+  if (report.daily && report.daily.feed) {
+    const feed = report.daily.feed;
+    // snapshotDate defaults to today; a feed opts out with `daily.snapshotDate: false`
+    // (e.g. cancellation/departure read their dates from the file/body instead).
+    const snapshotDate = report.daily.snapshotDate === false ? null : today();
+    process.stdout.write(`  ↑ uploading ${hotel.code} -> ${hotel.property} (daily:${feed}${snapshotDate ? ' ' + snapshotDate : ''}) ... `);
+    try {
+      const res = await uploadDailyCsv({
+        filePath: file,
+        feed,
+        property: hotel.property,
+        snapshotDate,
+        source: `scraperv2:${report.key}`,
+        uploadName: `scraperv2-${hotel.property.toLowerCase()}-${report.key}.csv`,
+        cfg,
+      });
+      const written = res.written != null ? res.written : null;
+      console.log(`✅ ok${written != null ? ` (written: ${written})` : ''}`);
+      return { ok: true, written };
+    } catch (e) {
+      console.log(`❌ ${e.message}`);
+      return { ok: false, reason: e.message };
+    }
+  }
+
+  // SECTION B/C path: /api/import, parsed by the dashboard's section parser.
+  if (!report.section) { console.log(`  ⚠️  ${report.key}: no dashboard 'section' — not uploading`); return { ok: false, reason: 'no-section' }; }
   process.stdout.write(`  ↑ uploading ${hotel.code} -> ${hotel.property} ... `);
   try {
     const res = await uploadReportCsv({

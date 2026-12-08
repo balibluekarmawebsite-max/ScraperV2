@@ -45,4 +45,32 @@ module.exports = {
       segmentUntick: ['COMPLIMENT', 'HOUSE USE'],
     },
   },
+
+  // 1.2 Occupancy DAILY FEED (pickup) — the SAME Yearly Forecast page, but the month
+  // picker set to the CURRENT month so the window is current-month-forward, net of
+  // COMPLIMENT / HOUSE USE, with revenue. Same parser, same CSV shape. Instead of
+  // Section B / /api/import, it posts to /api/daily/pickup (idempotent upsert keyed by
+  // property + snapshotDate), tagged with today's date. This is what feeds the
+  // dashboard's daily Occupancy pickup — the job the Office-PC Python scraper used to do.
+  'yearly-forecast-pickup': {
+    name: 'Yearly Forecast Of Room Occupancy (daily pickup)',
+    url: 'https://e1-vhp.com/fr/report/yearly-forecast-of-room-occupancy',
+    captureUrl: '/vhpFOR/annualFcast',
+    excludeUrl: 'Prepare',
+    capturePrepare: '/vhpFOR/annualFcastPrepare',
+    metaFromPrepare: yearly.metaFromPrepare,
+    parse: yearly.parse,
+    // Daily feed, not a Section B import. `feed` picks the /api/daily/<feed> endpoint;
+    // snapshotDate defaults to today (set in src/run.js). No `section`, no requireVia —
+    // the daily endpoint is idempotent and doesn't return the /api/import {ok,via} shape.
+    daily: { feed: 'pickup' },
+    // The window must START at the current month (what the picker is set to, and also
+    // VHP's default if the filter slips) — so the period gate expects the current month.
+    periodRequired: true,
+    filters: {
+      monthPicker: 'current_month_this_year', // -> current month of the current year
+      checkboxes: { 'Show Revenue': true },
+      segmentUntick: ['COMPLIMENT', 'HOUSE USE'],
+    },
+  },
 };
