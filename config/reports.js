@@ -54,6 +54,10 @@ module.exports = {
   // dashboard's daily Occupancy pickup — the job the Office-PC Python scraper used to do.
   'yearly-forecast-pickup': {
     name: 'Yearly Forecast Of Room Occupancy (daily pickup)',
+    // cadence 'daily' = part of the morning pull (src/daily.js / run-daily.bat).
+    // Every report with this tag runs each morning, so a new daily feed joins the
+    // schedule just by carrying cadence:'daily' here — no change to daily.js or the .bat.
+    cadence: 'daily',
     url: 'https://e1-vhp.com/fr/report/yearly-forecast-of-room-occupancy',
     captureUrl: '/vhpFOR/annualFcast',
     excludeUrl: 'Prepare',
