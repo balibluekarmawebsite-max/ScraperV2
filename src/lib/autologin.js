@@ -175,16 +175,30 @@ async function fillCreds(page, creds) {
 // Click the LOG IN button a few robust ways; fall back to pressing Enter in the
 // CAPTCHA box (VHP submits the form on Enter). Returns true if a submit was triggered.
 async function clickSubmit(page, cap) {
-  const tries = [
+  // First RESOLVE the LOG IN button without clicking — count()/isVisible() have no side
+  // effects. Then do EXACTLY ONE side-effecting submit: click it once, OR press Enter
+  // once if no button was found. We must never issue a second click/Enter after the
+  // first has been dispatched: a click that submits and THEN throws (the Vue form
+  // re-renders/detaches the button) would otherwise fall through to another strategy and
+  // double-submit — and since the breaker counts only ONE failure per call, a double
+  // real-submit would let failed logins exceed maxFailures and approach an account lockout.
+  const strategies = [
     () => page.locator("button[data-cy='btn-submit'], button[type='submit']"),
     () => page.getByRole('button', { name: /log\s*in|sign\s*in|masuk|login/i }),
     () => page.locator('button:has-text("LOG IN"), button:has-text("Login"), button:has-text("Sign In")'),
   ];
-  for (const make of tries) {
+  let btn = null;
+  for (const make of strategies) {
     try {
       const loc = make().first();
-      if ((await loc.count()) > 0 && (await loc.isVisible())) { await loc.click({ timeout: 3000 }); return true; }
-    } catch (_) { /* next strategy */ }
+      if ((await loc.count()) > 0 && (await loc.isVisible())) { btn = loc; break; }
+    } catch (_) { /* resolve-only; try next */ }
+  }
+  if (btn) {
+    // One robust click: Playwright retries actionability internally within the timeout,
+    // so we don't need (and must not add) a second click of our own.
+    try { await btn.click({ timeout: 5000 }); } catch (_) { /* may have already dispatched — NEVER retry */ }
+    return true;
   }
   try { await cap.press('Enter'); return true; } catch (_) { return false; }
 }
@@ -259,6 +273,11 @@ async function attemptAutoLogin(page, hotel, report) {
   }
   if (!(await visible(pass)) || !(await visible(cap))) { log('login form / CAPTCHA box not found'); return false; }
 
+  // Wipe any stale browser-autofill / Vue-persisted value from the CAPTCHA box (e.g. a
+  // previous session's guess the browser restored on load) BEFORE the human-typing
+  // check, so leftover text doesn't make us back off on every run.
+  await captcha.clearCaptchaBox(page);
+
   // Never fight a human already typing the CAPTCHA.
   if (await captcha.captchaBoxHasText(page)) { log('CAPTCHA box already has text — a human is logging in; backing off'); return false; }
 
@@ -316,6 +335,7 @@ async function attemptAutoLogin(page, hotel, report) {
 module.exports = {
   attemptAutoLogin,
   fillCreds, // used by src/test-fill.js (safe, no-submit validation)
+  clickSubmit, // exported for the browser test (one-submit-per-call property)
   // exported for the safety unit test:
   captchaBlocked,
   recordFailure,

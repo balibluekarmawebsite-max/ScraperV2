@@ -7,7 +7,7 @@
 //   npm run test:browser
 //
 const { chromium } = require('playwright');
-const { fillCreds } = require('../src/lib/autologin');
+const { fillCreds, clickSubmit } = require('../src/lib/autologin');
 
 const CASES = [
   {
@@ -39,6 +39,57 @@ const CASES = [
     wantUserPlaceholder: 'Username',
   },
 ];
+
+// clickSubmit must trigger AT MOST ONE real submit per call, even when the login form
+// re-renders/detaches the button on submit (the Quasar/Vue SPA behavior). This guards
+// the breaker invariant: one recorded failure == one real failed login.
+async function runClickSubmitTests(browser) {
+  let ok = true;
+  const SUBMIT_CASES = [
+    {
+      name: 'submit button that re-renders on submit → exactly 1 submit',
+      html: `<form id="f">
+        <input data-cy="captcha-input-login" type="text">
+        <button type="submit">LOG IN</button>
+      </form>`,
+    },
+    {
+      name: 'Quasar-style non-submit button (role/text) that re-renders → exactly 1 submit',
+      html: `<form id="f">
+        <input data-cy="captcha-input-login" type="text">
+        <button type="button" role="button">LOG IN</button>
+      </form>`,
+    },
+  ];
+  for (const c of SUBMIT_CASES) {
+    const page = await browser.newPage();
+    await page.setContent(c.html);
+    // Count "submits" and, on each, REPLACE the button (simulate an SPA re-render that
+    // detaches the matched element) so any second click strategy would hit a fresh node.
+    await page.evaluate(() => {
+      window.__submits = 0;
+      const bump = () => {
+        window.__submits++;
+        const old = document.querySelector('button');
+        if (old) { const n = old.cloneNode(true); old.replaceWith(n); wire(n); }
+      };
+      function wire(btn) {
+        if (btn.getAttribute('type') === 'submit') return; // submit handled by form
+        btn.addEventListener('click', (e) => { e.preventDefault(); bump(); });
+      }
+      document.getElementById('f').addEventListener('submit', (e) => { e.preventDefault(); bump(); });
+      wire(document.querySelector('button'));
+    });
+    const cap = page.locator("input[data-cy='captcha-input-login']").first();
+    const returned = await clickSubmit(page, cap);
+    const submits = await page.evaluate(() => window.__submits);
+    const good = returned === true && submits === 1;
+    ok = ok && good;
+    console.log(`  ${good ? 'ok' : 'FAIL'}: ${c.name} (submits=${submits}, returned=${returned})`);
+    await page.close();
+  }
+  return ok;
+}
 
 (async () => {
   const browser = await chromium.launch({ args: ['--no-sandbox'] });
@@ -73,7 +124,9 @@ const CASES = [
     }
     await page.close();
   }
+  const submitOk = await runClickSubmitTests(browser);
+  allOk = allOk && submitOk;
   await browser.close();
-  if (allOk) { console.log('\n✅ FILLCREDS BROWSER TEST PASSED'); process.exit(0); }
-  console.log('\n❌ FILLCREDS BROWSER TEST FAILED'); process.exit(1);
+  if (allOk) { console.log('\n✅ AUTOLOGIN BROWSER TESTS PASSED (fillCreds + clickSubmit)'); process.exit(0); }
+  console.log('\n❌ AUTOLOGIN BROWSER TESTS FAILED'); process.exit(1);
 })().catch((e) => { console.error('ERR', e); process.exit(1); });

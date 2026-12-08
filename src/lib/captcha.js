@@ -102,6 +102,25 @@ function pixelsDiffer(a, b) {
   return false;
 }
 
+// Clear the CAPTCHA input (wipes stale browser autofill / Vue-persisted values) so
+// auto-login doesn't mistake leftover text for a human typing and back off. Vue-safe
+// (native setter + input/change/blur). Returns true if a box was found and cleared.
+const CLEAR_CAPTCHA_FN = () => {
+  const vis = (e) => { try { const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1; } catch (_) { return false; } };
+  const el = Array.from(document.querySelectorAll("input[data-cy='captcha-input-login'], input[placeholder*='captcha' i], input[name*='captcha' i]")).find(vis);
+  if (!el) return false;
+  const d = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+  if (d && d.set) d.set.call(el, ''); else el.value = '';
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  el.dispatchEvent(new Event('blur', { bubbles: true }));
+  return true;
+};
+
+async function clearCaptchaBox(page) {
+  try { return !!(await page.evaluate(CLEAR_CAPTCHA_FN)); } catch (_) { return false; }
+}
+
 // Is the CAPTCHA input already non-empty? (a human may be typing — back off)
 async function captchaBoxHasText(page) {
   try {
@@ -111,4 +130,4 @@ async function captchaBoxHasText(page) {
   } catch (_) { return false; }
 }
 
-module.exports = { readCaptcha, refreshCaptcha, captchaBoxHasText, available: cnn.available };
+module.exports = { readCaptcha, refreshCaptcha, clearCaptchaBox, captchaBoxHasText, available: cnn.available };
