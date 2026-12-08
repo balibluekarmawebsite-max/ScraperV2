@@ -100,6 +100,41 @@ const cfgFor = (port, over = {}) => Object.assign({ url: `http://127.0.0.1:${por
     s.close();
   }
 
+  // --- F. requireVia: a via=vhp success passes
+  {
+    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, written: 12, via: 'vhp', source: 'scraperv2:yearly-forecast' }) }]);
+    const res = await uploadReportCsv({ filePath: csv, property: 'BKDU', section: 'B', source: 'scraperv2:yearly-forecast', requireVia: 'vhp', cfg: cfgFor(s.port) });
+    check('F: via=vhp accepted when vhp required', res.ok === true && res.via === 'vhp' && res.written === 12);
+    s.close();
+  }
+
+  // --- G. requireVia: a via=ai "success" is REJECTED (format mismatch), not retried
+  {
+    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, written: 12, via: 'ai' }) }]);
+    let threw = null;
+    try { await uploadReportCsv({ filePath: csv, property: 'BKDU', section: 'B', requireVia: 'vhp', cfg: cfgFor(s.port) }); }
+    catch (e) { threw = e; }
+    check('G: via=ai rejected when vhp required', threw instanceof UploadError);
+    check('G: via mismatch is NOT retried', s.record.length === 1);
+    s.close();
+  }
+
+  // --- H. no requireVia: via is informational only (ai is accepted)
+  {
+    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, via: 'ai' }) }]);
+    const res = await uploadReportCsv({ filePath: csv, property: 'BKDU', section: 'B', cfg: cfgFor(s.port) });
+    check('H: via=ai accepted when not required', res.ok === true);
+    s.close();
+  }
+
+  // --- I. uploadName is sent as the multipart filename
+  {
+    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, via: 'vhp' }) }]);
+    await uploadReportCsv({ filePath: csv, property: 'BKDU', section: 'B', requireVia: 'vhp', uploadName: 'scraperv2-bkdu-yearly-forecast.csv', cfg: cfgFor(s.port) });
+    check('I: multipart file uses uploadName', /name="file"; filename="scraperv2-bkdu-yearly-forecast\.csv"/.test(s.record[0].body));
+    s.close();
+  }
+
   fs.rmSync(tmp, { recursive: true, force: true });
   if (failed === 0) { console.log('\n✅ UPLOADER TESTS PASSED'); process.exit(0); }
   console.log(`\n❌ UPLOADER TESTS FAILED (${failed})`); process.exit(1);

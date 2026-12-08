@@ -9,7 +9,9 @@
 //
 // It finds the newest matching CSV in output/ for each hotel, maps the hotel to its
 // dashboard `property` (config/hotels.js), and POSTs it with the report's `section`.
-// Nothing is parsed here — the dashboard extracts the data from the CSV itself.
+// Nothing is parsed here — the dashboard extracts the data from the CSV itself, and
+// echoes back `via` ("vhp" = exact parser, "ai" = fallback); for a report with
+// `requireVia` the uploader fails anything but an exact-parser import.
 //
 // SAFETY: for a report with `periodRequired`, push refuses to upload a CSV whose
 // month window does not start at the intended month (e.g. a December-start file
@@ -20,7 +22,7 @@ const path = require('path');
 const hotels = require('../config/hotels');
 const reports = require('../config/reports');
 const { OUTPUT_DIR } = require('./lib/browser');
-const { uploadReportCsv, loadConfig, weekEnding, UploadError } = require('./lib/uploader');
+const { uploadReportCsv, loadConfig, weekEnding } = require('./lib/uploader');
 const { expectedStartMonth, firstMonthFromCsv, windowStatus, monthNumToName } = require('./lib/period');
 
 // Parse argv into { DRY, ONCE, FORCE, FILE, REPORT_KEY, HOTEL_FILTER }.
@@ -91,7 +93,7 @@ async function main() {
   const targets = HOTEL_FILTER.length ? hotels.filter((h) => HOTEL_FILTER.includes(h.code)) : hotels;
   if (!targets.length) { console.error('No matching hotels for:', HOTEL_FILTER.join(', ')); process.exit(1); }
 
-  const source = `vhp:${REPORT_KEY}`;
+  const source = `scraperv2:${REPORT_KEY}`;
   const wk = weekEnding();
   console.log(`\nUpload target : ${cfg.url}`);
   console.log(`Report        : ${REPORT_KEY}  (section ${report.section})`);
@@ -126,6 +128,7 @@ async function main() {
         : `UNVERIFIED — ${win.reason}${FORCE ? ' (overridden by --force)' : ''}`;
       console.log(`  • ${hotel.code} -> property ${hotel.property} | section ${report.section} | source ${source}`);
       console.log(`      file  : ${file}`);
+      console.log(`      upload: scraperv2-${hotel.property.toLowerCase()}-${REPORT_KEY}.csv`);
       console.log(`      window: ${windowNote}`);
       results.push({ hotel: hotel.code, ok: true, dry: true });
       continue;
@@ -134,21 +137,27 @@ async function main() {
     process.stdout.write(`  ↑ ${hotel.code} -> ${hotel.property} : ${path.basename(file)} ... `);
     try {
       const res = await uploadReportCsv({
-        filePath: file, property: hotel.property, section: report.section, source, weekEndingDate: wk, cfg,
+        filePath: file,
+        property: hotel.property,
+        section: report.section,
+        source,
+        weekEndingDate: wk,
+        requireVia: report.requireVia || null,
+        uploadName: `scraperv2-${hotel.property.toLowerCase()}-${REPORT_KEY}.csv`,
+        cfg,
       });
       const written = res.written != null ? res.written : (res.import && res.import.written);
-      console.log(`✅ ok${written != null ? ` (written: ${written})` : ''}`);
-      results.push({ hotel: hotel.code, ok: true, written });
+      console.log(`✅ ok${written != null ? ` (written: ${written})` : ''}${res.via ? ` [via ${res.via}]` : ''}`);
+      results.push({ hotel: hotel.code, ok: true, written, via: res.via });
     } catch (e) {
-      const status = e instanceof UploadError ? e.status : '';
-      console.log(`❌ ${status ? `HTTP ${status} ` : ''}${e.message}`);
+      console.log(`❌ ${e.message}`);
       results.push({ hotel: hotel.code, ok: false, reason: e.message });
     }
   }
 
   console.log('\n=================  UPLOAD SUMMARY  =================');
   for (const r of results) {
-    console.log(` ${r.ok ? '✅' : '❌'} ${r.hotel}${r.dry ? ' (dry-run)' : ''}${r.written != null ? '  written: ' + r.written : ''}${r.ok ? '' : '  (' + (r.reason || 'failed') + ')'}`);
+    console.log(` ${r.ok ? '✅' : '❌'} ${r.hotel}${r.dry ? ' (dry-run)' : ''}${r.written != null ? '  written: ' + r.written : ''}${r.via ? '  via ' + r.via : ''}${r.ok ? '' : '  (' + (r.reason || 'failed') + ')'}`);
   }
   console.log('===================================================\n');
   process.exit(results.every((r) => r.ok) ? 0 : 1);

@@ -30,16 +30,22 @@ function parse(json) {
     rows.push([label, ...cells.slice(0, months.length)]);
   }
 
-  // Room Revenue: VHP splits it into two halves (Dec-May, Jun-Nov) as
-  // alternating Period / Room Revenue entries. Remap into month order.
-  const revMap = {};
+  // Room Revenue: emit VHP's NATIVE two-block layout — each `Period` row (month
+  // labels) immediately followed by its `Room Revenue` row — exactly as VHP's own
+  // Print->CSV does. The dashboard's deterministic Section B parser (via=vhp) reads
+  // revenue ONLY from a Room Revenue row that is immediately preceded by a Period
+  // row. A single month-keyed Room Revenue row (no Period above it) is silently
+  // dropped -> blank revenue/ADR; and because Section B overwrites all fields, a
+  // revenue-less push NULLS the dashboard's stored revenue for those months. So we
+  // reproduce revList verbatim (labels + values trimmed) instead of collapsing it.
   const rev = (r.revList && r.revList['rev-list']) || [];
   for (let i = 0; i + 1 < rev.length; i += 2) {
     const periods = (rev[i].str1 || []).map((s) => String(s).trim());
     const values = (rev[i + 1].str1 || []).map((s) => String(s).trim());
-    periods.forEach((p, j) => { revMap[p] = String(values[j] || '').trim(); });
+    if (!periods.length) continue;
+    rows.push([String(rev[i].bezeich || 'Period').trim(), ...periods]);
+    rows.push([String(rev[i + 1].bezeich || 'Room Revenue').trim(), ...values]);
   }
-  rows.push(['Room Revenue', ...months.map((m) => revMap[m] || '')]);
 
   return { csv: toCsv(rows), rows, months };
 }

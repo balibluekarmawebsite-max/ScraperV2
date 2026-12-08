@@ -134,6 +134,16 @@ It retries network / 429 / 5xx with backoff and fails loudly on a bad token or a
 rejected upload, so a broken upload is never silent. Start with `--dry-run` to confirm
 the property/section/file are right, then `--once` for the first real upload.
 
+The dashboard echoes a `via` field — `vhp` (its exact parser recognised the file) or
+`ai` (an approximate fallback). Section B requires `vhp` (`requireVia` in
+[`config/reports.js`](config/reports.js)); an `ai` result is treated as a format
+mismatch and **fails**, so a mis-parsed file never looks like a clean import. For the
+exact parser, the Section B CSV reproduces VHP's native layout — `Room Occupied` /
+`Occupancy (%)` rows and a `Room Revenue` row immediately preceded by a `Period` row.
+Uploads are tagged `source=scraperv2:<report>` and sent as
+`scraperv2-<property>-<report>.csv`, so they're easy to tell apart from the original
+scraper in the dashboard's logs.
+
 ---
 
 ## Keep the windows logged in (optional, recommended)

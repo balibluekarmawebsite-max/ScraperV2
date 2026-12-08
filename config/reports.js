@@ -30,6 +30,10 @@ module.exports = {
     metaFromPrepare: yearly.metaFromPrepare,
     parse: yearly.parse,
     section: 'B',
+    // The dashboard must parse this with its EXACT (deterministic) Section B parser.
+    // A success that comes back via='ai' means our CSV layout wasn't recognized —
+    // treat it as a format mismatch, not a clean import (asserted in src/lib/uploader.js).
+    requireVia: 'vhp',
     // The window MUST start at January. If VHP's month filter fails, the capture
     // is rejected (never saved under the normal name, never uploaded) instead of
     // sending a wrong-period file to the dashboard, which keys section B by month

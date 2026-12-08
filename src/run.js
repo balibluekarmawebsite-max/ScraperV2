@@ -46,10 +46,19 @@ async function pushToDashboard(hotel, report, file) {
   if (!cfg.token) { console.log(`  ⚠️  ${hotel.code}: no dashboard token (config/dashboard.js) — not uploading`); return { ok: false, reason: 'no-token' }; }
   process.stdout.write(`  ↑ uploading ${hotel.code} -> ${hotel.property} ... `);
   try {
-    const res = await uploadReportCsv({ filePath: file, property: hotel.property, section: report.section, source: `vhp:${report.key}`, weekEndingDate: weekEnding(), cfg });
+    const res = await uploadReportCsv({
+      filePath: file,
+      property: hotel.property,
+      section: report.section,
+      source: `scraperv2:${report.key}`,
+      weekEndingDate: weekEnding(),
+      requireVia: report.requireVia || null,
+      uploadName: `scraperv2-${hotel.property.toLowerCase()}-${report.key}.csv`,
+      cfg,
+    });
     const written = res.written != null ? res.written : (res.import && res.import.written);
-    console.log(`✅ ok${written != null ? ` (written: ${written})` : ''}`);
-    return { ok: true, written };
+    console.log(`✅ ok${written != null ? ` (written: ${written})` : ''}${res.via ? ` [via ${res.via}]` : ''}`);
+    return { ok: true, written, via: res.via };
   } catch (e) {
     console.log(`❌ ${e.message}`);
     return { ok: false, reason: e.message };
