@@ -332,14 +332,16 @@ async function applyFilters(page, filters) {
     }
   }
 
-  // single-select dropdowns (e.g. reservation's "Reservation Status" = "Reservation"
-  // or "In House Guest"). These change WHICH rows the server returns, so a failed
-  // one is as bad as a wrong date window — it forces periodOk false (like dateMode)
-  // so the caller's period gate refuses to upload data from the wrong view.
+  // single-select dropdowns (e.g. reservation's status switch = "Reservation" or "In
+  // House Guest"). These change WHICH rows the server returns, so a failed one is as
+  // bad as a wrong date window. We AND each result into periodOk (like the date range):
+  // a SUCCESSFUL switch positively verifies the view — so a dropdown-only filter (e.g.
+  // the In-House arrivals pass, which has no date field) still passes the caller's gate
+  // — while a FAILED switch forces periodOk false so the gate refuses the wrong view.
   if (filters.dropdowns) {
     for (const [label, value] of Object.entries(filters.dropdowns)) {
       const ok = await setDropdown(page, label, value);
-      if (!ok) periodOk = false;
+      periodOk = periodOk === null ? ok : (periodOk && ok);
     }
   }
 

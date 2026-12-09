@@ -49,32 +49,38 @@ const PICKUP_COLS = {
   excludeStatuses: ['cancel', 'no show', 'no-show'],
 };
 
-// the Arrival List is date-range driven; both status views pull the same 3-day window
-// and the captured arlDisp6 must COVER it (run.js waits for an fdate1..fdate2 that spans
-// start..end), else arrivals would under-count.
-const ARR_WINDOW = { period: { from_days: -1, to_days: 1 } }; // yesterday .. tomorrow
 const ARR_JSON = {
   url: RES_URL,
   mode: 'json',
   captureUrl: '/vhpFOR/arlDisp6',
   rowsPath: 'response.arlList.arl-list',
-  periodRequired: true,
-  windowKeys: { from: 'response.fdate1', to: 'response.fdate2' },
 };
 
 const subpulls = [
   {
-    // default "Reservation" view: guests not yet arrived -> today + tomorrow.
+    // default "Reservation" view: guests not yet arrived -> today + tomorrow. This view
+    // IS date-range driven, so pull the 3-day window and require the captured arlDisp6
+    // to COVER it (run.js waits for an fdate1..fdate2 spanning start..end), else arrivals
+    // would under-count. periodRequired is satisfied by the status switch AND the window.
     key: 'arrivals_res',
     ...ARR_JSON,
-    filters: { dropdowns: { [STATUS_CY]: 'Reservation' }, ...ARR_WINDOW },
+    filters: { dropdowns: { [STATUS_CY]: 'Reservation' }, period: { from_days: -1, to_days: 1 } },
+    periodRequired: true,
+    windowKeys: { from: 'response.fdate1', to: 'response.fdate2' },
   },
   {
-    // "In House Guest" view: already-checked-in -> recovers YESTERDAY's arrived rooms.
-    // best-effort: a failure here still posts arrivals (today/tomorrow), yesterday degraded.
+    // "In House Guest" view: everyone currently checked in -> recovers YESTERDAY's
+    // arrived rooms. This view has NO date field (it's "who is in the hotel now"), so we
+    // apply ONLY the status switch — no period, no window check — capture every in-house
+    // row, and let build()'s distinctRoomsByDate keep only arrivals dated yesterday.
+    // periodRequired stays true but is satisfied by the status switch alone (a FAILED
+    // switch sets periodOk=false and blocks, so we never mislabel the default view as
+    // in-house). best-effort: a failure here still posts arrivals (today/tomorrow),
+    // with yesterday degraded and the summary saying so.
     key: 'arrivals_inhouse',
     ...ARR_JSON,
-    filters: { dropdowns: { [STATUS_CY]: 'In House Guest' }, ...ARR_WINDOW },
+    filters: { dropdowns: { [STATUS_CY]: 'In House Guest' } },
+    periodRequired: true,
     optional: true,
   },
   {
