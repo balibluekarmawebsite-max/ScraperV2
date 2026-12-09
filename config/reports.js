@@ -87,10 +87,11 @@ module.exports = {
   // silently drift. So `exportCsv: true` tells src/run.js to click Export to CSV and
   // save the download instead of parsing a captured response. See src/lib/export.js.
   //
-  // NOTE: cadence:'daily' is deliberately NOT set yet — it joins the 6 AM pull only
-  // after a live one-hotel test confirms the download+upload round-trips.
+  // Live-tested 2026-12-09 on all three hotels (written 3/8/2), so it now carries
+  // cadence:'daily' and joins the 6 AM morning pull automatically.
   'cancellation-daily': {
     name: 'Cancelled Reservation Guest (daily)',
+    cadence: 'daily',
     url: 'https://e1-vhp.com/fr/report/cancelled-reservation-guest',
     exportCsv: true,
     // Daily feed -> /api/daily/cancellation. The dashboard reads each row's Cancel
