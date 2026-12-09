@@ -115,10 +115,14 @@ module.exports = {
   // 'pickups' exports the reservation-by-creation-date CSV (created yesterday) and
   // reads Night x Qty per agent. All the math is in src/reports/dailyJson.js.
   //
-  // NO cadence:'daily' yet — it joins the 6 AM pull only after a live test confirms
-  // the arrivals window populates and the pickups CSV columns match.
+  // cadence:'daily' = part of the 6 AM morning pull (src/daily.js / run-daily.bat);
+  // no change to daily.js or the .bat is needed, this flag alone enrolls it. Live-tested
+  // 2026-12-09 on all three hotels: arrivals window populates (yesterday recovered via
+  // the In-House pass), pickups CSV columns match, and BKDS/BKDU/BKV all accepted the
+  // upload.
   'reservation-daily': {
     name: 'Reservation (daily feed)',
+    cadence: 'daily',
     jsonFeed: reservationDaily,
     // snapshotDate is omitted (the build()'s payload leaves it out); the dashboard
     // keys the data to yesterday (WITA), same as cancellation.
