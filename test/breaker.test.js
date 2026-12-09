@@ -53,5 +53,32 @@ fs.writeFileSync(p, '{ this is not valid json ');
 assert.strictEqual(al.readState(CODE), null, 'corrupt file -> null state');
 assert.ok(/unreadable|corrupt/i.test(al.captchaBlocked(CODE) || ''), 'corrupt state must block auto-login');
 
+// 7. Lockout-budget invariants. maxFailures is the single cap on failed logins auto-login
+//    can ever send; it must stay well under VHP's "locks after a few" threshold, and a
+//    single run must never be allowed to spend more than that whole budget.
+assert.ok(typeof AL.maxSubmitsPerRun === 'number' && AL.maxSubmitsPerRun >= 1,
+  'maxSubmitsPerRun must be a number >= 1');
+assert.ok(AL.maxSubmitsPerRun <= AL.maxFailures,
+  'maxSubmitsPerRun must not exceed maxFailures (one run can never spend more than the total budget)');
+assert.ok(AL.maxFailures <= 3,
+  'maxFailures must stay well under VHP lockout (<= 3) — loosening this risks an account lockout');
+
+// 8. Same-run retry safety: simulate the submit loop (recordFailure before each submit,
+//    stop the instant the breaker trips). From a fresh breaker a single run can submit at
+//    most maxFailures times, and the breaker trips on the last one — so it never submits past
+//    the cap no matter how large maxSubmitsPerRun is.
+clean();
+let submits = 0;
+let trippedAt = 0;
+for (let i = 1; i <= AL.maxSubmitsPerRun; i++) {
+  const r = al.recordFailure(CODE);
+  submits++;
+  if (r.st.disabled) { trippedAt = i; break; } // the loop would break here — no further submit
+}
+assert.ok(submits <= AL.maxFailures, `a single run must never submit more than ${AL.maxFailures} times`);
+if (AL.maxSubmitsPerRun >= AL.maxFailures) {
+  assert.strictEqual(trippedAt, AL.maxFailures, `breaker must trip at exactly ${AL.maxFailures} within one run`);
+}
+
 clean();
 console.log('✅ CIRCUIT-BREAKER SAFETY TESTS PASSED');

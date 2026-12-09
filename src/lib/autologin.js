@@ -146,6 +146,17 @@ function resetBreaker(code) {
   }
 }
 
+// Append a one-line record of every real submit (CAPTCHA confidence + whether the login
+// was confirmed) so the model's LIVE accuracy and the lockout headroom can be measured
+// and the limits tuned from DATA, not guesses. Fully guarded — telemetry must NEVER break
+// or delay a login.
+function logAttempt(code, rec) {
+  try {
+    const line = JSON.stringify({ t: new Date().toISOString(), code, ...rec }) + '\n';
+    fs.appendFileSync(path.join(PROFILES_DIR, 'captcha-attempts.jsonl'), line);
+  } catch (_) { /* ignore — never let logging affect the login path */ }
+}
+
 function loadCredentials(code) {
   try {
     const p = path.join(__dirname, '..', '..', 'config', 'credentials.js');
@@ -291,44 +302,69 @@ async function attemptAutoLogin(page, hotel, report) {
     log(`filled username [${f.userInfo.dataCy || f.userInfo.name || f.userInfo.placeholder || f.userInfo.type}] + password`);
   }
 
-  // Read the CAPTCHA; if not confident, REFRESH (new image, no submit) and re-read.
-  let digits = null;
-  for (let t = 0; t < AL.solveTries; t++) {
-    if (await captcha.captchaBoxHasText(page)) { log('a human started typing — backing off'); return false; }
-    const { digits: d, confidence } = await captcha.readCaptcha(page);
-    if (d && confidence >= AL.minConfidence) { digits = d; log(`CAPTCHA read confidently (conf ${confidence.toFixed(3)})`); break; }
-    if (t < AL.solveTries - 1) {
-      const refreshed = await captcha.refreshCaptcha(page);
-      if (!refreshed) break;
+  // Read the CAPTCHA at >= minConfidence, REFRESHING the image (no submit) up to solveTries
+  // times to find a cleanly-readable one. Returns {digits, confidence}, the string 'human'
+  // if the box has text (someone is logging in by hand), or null if nothing read confidently.
+  const readConfident = async () => {
+    for (let t = 0; t < AL.solveTries; t++) {
+      if (await captcha.captchaBoxHasText(page)) return 'human';
+      const { digits: d, confidence } = await captcha.readCaptcha(page);
+      if (d && confidence >= AL.minConfidence) return { digits: d, confidence };
+      if (t < AL.solveTries - 1 && !(await captcha.refreshCaptcha(page))) break;
+    }
+    return null;
+  };
+
+  // Submit AT MOST maxSubmitsPerRun times, each on a FRESH CAPTCHA image. The breaker state
+  // is SHARED across every feed and run for this hotel, so the TOTAL failed logins can never
+  // exceed maxFailures however they're grouped — that one cap, kept well under VHP's lockout
+  // threshold, is the real safety limit. The retry here only lets a misread recover in the
+  // SAME run (so the first feed's data isn't lost); it never adds exposure, because every
+  // submit still advances the shared breaker and we STOP the moment it trips. A confirmed
+  // login resets the breaker (and VHP's own counter).
+  const maxSubmits = Math.max(1, AL.maxSubmitsPerRun || 1);
+  for (let attempt = 1; attempt <= maxSubmits; attempt++) {
+    const read = await readConfident();
+    if (read === 'human') { log('CAPTCHA box has text — a human is logging in; backing off'); return false; }
+    if (!read) { log(`CAPTCHA not read confidently in ${AL.solveTries} tries — handing to a human`); return false; }
+    log(`CAPTCHA read confidently (conf ${read.confidence.toFixed(3)})${attempt > 1 ? ` [retry ${attempt - 1}]` : ''}`);
+
+    // Count the attempt as a FAILURE up front (advances the shared breaker + cooldown), so a
+    // crash mid-submit can never leave an un-counted attempt that slips past maxFailures.
+    const { st, persisted } = recordFailure(code);
+    if (!persisted) { log('could not save breaker state (disk full/locked?) — NOT submitting'); return false; }
+
+    // Re-assert creds right before submit (VHP may have re-autofilled/cleared a field), then
+    // fill the CAPTCHA and submit EXACTLY ONCE.
+    let submitted = false;
+    try {
+      await fillCreds(page, creds);
+      await cap.fill(read.digits);
+      submitted = await clickSubmit(page, cap);
+    } catch (e) { log(`could not submit the login: ${e.message}`); return false; }
+    if (!submitted) { log('could not find the LOG IN button to submit'); return false; }
+
+    const ok = await confirmLoggedIn(page, report);
+    logAttempt(code, { confidence: Number(read.confidence.toFixed(3)), digits: read.digits, attempt, ok });
+    if (ok) {
+      resetBreaker(code); // confirmed in -> clear the recorded failure(s)
+      log(`logged in OK (CAPTCHA '${read.digits}' accepted${attempt > 1 ? `, attempt ${attempt}` : ''})`);
+      return true;
+    }
+
+    // Failed. If the SHARED breaker just tripped, STOP — never submit past maxFailures.
+    if (st.disabled) { log(`login FAILED — ${st.failures} fails in a row; auto-login now OFF until a human logs in`); return false; }
+
+    // Budget remains and the breaker hasn't tripped: drop our wrong digits, load a NEW image
+    // and retry in this same run. If we're out of per-run budget, hand to a human.
+    if (attempt < maxSubmits) {
+      await captcha.clearCaptchaBox(page);
+      if (!(await captcha.refreshCaptcha(page))) { log('could not refresh the CAPTCHA — handing to a human'); return false; }
+      log(`CAPTCHA '${read.digits}' likely misread — refreshing and retrying (fail ${st.failures}/${AL.maxFailures})`);
+    } else {
+      log(`login FAILED (CAPTCHA '${read.digits}' likely misread) — handing to a human (fail ${st.failures}/${AL.maxFailures})`);
     }
   }
-  if (!digits) { log(`CAPTCHA not read confidently in ${AL.solveTries} tries — handing to a human`); return false; }
-
-  // TOCTOU guard: a human may have started typing during the read.
-  if (await captcha.captchaBoxHasText(page)) { log('a human started typing during the read — backing off'); return false; }
-
-  // Count the attempt as a FAILURE up front (sets cooldown + advances the breaker).
-  const { st, persisted } = recordFailure(code);
-  if (!persisted) { log('could not save breaker state (disk full/locked?) — NOT submitting'); return false; }
-
-  // Re-assert creds right before submit (in case VHP re-autofilled/cleared a field),
-  // then fill the CAPTCHA and submit.
-  try {
-    await fillCreds(page, creds);
-    await cap.fill(digits);
-    const clicked = await clickSubmit(page, cap);
-    if (!clicked) { log('could not find the LOG IN button to submit'); return false; }
-  } catch (e) { log(`could not submit the login: ${e.message}`); return false; }
-
-  if (await confirmLoggedIn(page, report)) {
-    resetBreaker(code); // confirmed in -> clear the recorded failure
-    log(`logged in OK (CAPTCHA '${digits}' accepted)`);
-    return true;
-  }
-
-  // Not confirmed -> the up-front failure stands.
-  if (st.disabled) log(`login FAILED — ${st.failures} fails in a row; auto-login now OFF until a human logs in`);
-  else log(`login FAILED (CAPTCHA '${digits}' likely misread) — handing to a human (fail ${st.failures}/${AL.maxFailures})`);
   return false;
 }
 
