@@ -497,6 +497,7 @@ async function runJsonFeedHotel(hotel, report) {
   const { payload, summary } = report.jsonFeed.build(sub, { property: hotel.property, today: new Date() });
   console.log(`  🧮 ${report.jsonFeed.feed}: arrivals=${JSON.stringify(summary.arrivals)}`
     + `  pickups=${summary.pickupAgents} agent(s), ${summary.pickupRoomNights} room-nights`);
+  if (summary.inhouseView) console.log(`     in-house arrivals pass: ${summary.inhouseView}`);
   if (summary.topPickups && summary.topPickups.length) {
     console.log(`     top pickups: ${summary.topPickups.map((p) => `${p.agent}:${p.roomNights}RN/${p.reservations}`).join(' | ')}`);
   }

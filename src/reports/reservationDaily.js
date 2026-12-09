@@ -1,11 +1,24 @@
 // Reservation DAILY FEED -> POST /api/daily/reservation  {property, pickups[], arrivals[]}
 //
-// Two VHP pages, merged (a "jsonFeed" with two sub-pulls, driven by src/run.js):
+// VHP pages, merged (a "jsonFeed" with sub-pulls, driven by src/run.js):
 //
-//   arrivals : /fr/reservation            -> the Arrival List JSON (/vhpFOR/arlDisp6),
-//              pulled over yesterday..tomorrow in ONE shot (the list is date-range
-//              driven), then DISTINCT rooms counted per arrival date.
-//              Row JSON keys (seen live): ankunft = arrival date, zinr = room.
+//   arrivals : /fr/reservation -> the Arrival List JSON (/vhpFOR/arlDisp6), pulled over
+//              yesterday..tomorrow (the list is date-range driven), then DISTINCT rooms
+//              counted per arrival date. Row JSON keys (seen live): ankunft = arrival
+//              date, zinr = room.
+//
+//              VHP's default status view ("Reservation") only lists guests who have NOT
+//              yet arrived, so yesterday's arrivals — now checked in — read 0 there. The
+//              production Python scraper works around this with a SECOND pull in the
+//              "In House Guest" view and UNIONS the rooms. We mirror that with two
+//              sub-pulls on the same page, switched via the status q-select
+//              (data-cy='reservation-status-input'):
+//                arrivals_res     (status "Reservation")     -> today + tomorrow
+//                arrivals_inhouse (status "In House Guest")   -> yesterday's arrived rooms
+//              arrivals_inhouse is BEST-EFFORT (optional): if the in-house view can't be
+//              reached we still post arrivals (today/tomorrow correct), with yesterday
+//              degraded — and the summary reports whether it contributed, so a silent
+//              yesterday=0 is always visible in the run log.
 //
 //   pickups  : /fr/reservation-by-creation-date -> native "Export to CSV" of bookings
 //              CREATED yesterday. The grid JSON (/vhpFOR/resList2) carries no
@@ -22,6 +35,9 @@ const dj = require('./dailyJson');
 const RES_URL = 'https://e1-vhp.com/fr/reservation';
 const CRE_URL = 'https://e1-vhp.com/fr/reservation-by-creation-date';
 
+// the status q-select on /fr/reservation has no visible label — key it by data-cy.
+const STATUS_CY = 'reservation-status-input';
+
 // pickups CSV columns — pinned from the production scraper's config (vhpscraperdata
 // config.py: pickups_source). Verified against the live export at build time.
 const PICKUP_COLS = {
@@ -33,19 +49,33 @@ const PICKUP_COLS = {
   excludeStatuses: ['cancel', 'no show', 'no-show'],
 };
 
+// the Arrival List is date-range driven; both status views pull the same 3-day window
+// and the captured arlDisp6 must COVER it (run.js waits for an fdate1..fdate2 that spans
+// start..end), else arrivals would under-count.
+const ARR_WINDOW = { period: { from_days: -1, to_days: 1 } }; // yesterday .. tomorrow
+const ARR_JSON = {
+  url: RES_URL,
+  mode: 'json',
+  captureUrl: '/vhpFOR/arlDisp6',
+  rowsPath: 'response.arlList.arl-list',
+  periodRequired: true,
+  windowKeys: { from: 'response.fdate1', to: 'response.fdate2' },
+};
+
 const subpulls = [
   {
-    key: 'arrivals',
-    url: RES_URL,
-    mode: 'json',
-    captureUrl: '/vhpFOR/arlDisp6',
-    rowsPath: 'response.arlList.arl-list',
-    // the Arrival List is date-range driven; pull the whole 3-day window at once.
-    filters: { period: { from_days: -1, to_days: 1 } }, // yesterday .. tomorrow
-    periodRequired: true,
-    // the captured arlDisp6 must COVER the window, else arrivals would under-count;
-    // run.js waits for a response whose fdate1..fdate2 spans start..end.
-    windowKeys: { from: 'response.fdate1', to: 'response.fdate2' },
+    // default "Reservation" view: guests not yet arrived -> today + tomorrow.
+    key: 'arrivals_res',
+    ...ARR_JSON,
+    filters: { dropdowns: { [STATUS_CY]: 'Reservation' }, ...ARR_WINDOW },
+  },
+  {
+    // "In House Guest" view: already-checked-in -> recovers YESTERDAY's arrived rooms.
+    // best-effort: a failure here still posts arrivals (today/tomorrow), yesterday degraded.
+    key: 'arrivals_inhouse',
+    ...ARR_JSON,
+    filters: { dropdowns: { [STATUS_CY]: 'In House Guest' }, ...ARR_WINDOW },
+    optional: true,
   },
   {
     key: 'pickups',
@@ -58,21 +88,31 @@ const subpulls = [
 ];
 
 // Combine the sub-pull results into the dashboard payload. `sub` is
-// { arrivals: {rows}, pickups: {rows} }; ctx is { property, today }.
+// { arrivals_res: {rows}, arrivals_inhouse?: {rows}, pickups?: {rows} }; ctx is
+// { property, today }. Arrivals = DISTINCT rooms per date across the UNION of both
+// status views (distinctRoomsByDate de-dupes a room seen in both views for a date).
 function build(sub, ctx) {
   const today = ctx.today || new Date();
   const dates = dj.prevTodayTomorrow(today); // [yesterday, today, tomorrow] ISO
-  const arrivalRows = (sub.arrivals && sub.arrivals.rows) || [];
+
+  const resRows = (sub.arrivals_res && sub.arrivals_res.rows) || [];
+  const inhouseRows = (sub.arrivals_inhouse && sub.arrivals_inhouse.rows) || [];
+  const arrivalRows = resRows.concat(inhouseRows);
   const pickupRows = (sub.pickups && sub.pickups.rows) || [];
 
   const arrivals = dj.distinctRoomsByDate(arrivalRows, 'ankunft', 'zinr', dates);
   const pickups = dj.aggregatePickupsByCreation(pickupRows, PICKUP_COLS);
 
   const payload = dj.buildReservationPayload(ctx.property, pickups, arrivals);
+  // whether the in-house pass ran is surfaced so a silent yesterday=0 is visible.
+  // run.js marks a skipped optional sub-pull with `.skipped`; an empty `rows` array
+  // is truthy, so test for the skip marker, not the rows.
+  const inhouseOk = !!(sub.arrivals_inhouse && !sub.arrivals_inhouse.skipped);
   return {
     payload,
     summary: {
       arrivals,
+      inhouseView: inhouseOk ? `${inhouseRows.length} rows` : 'SKIPPED (yesterday may under-count)',
       pickupAgents: pickups.length,
       pickupRoomNights: pickups.reduce((s, p) => s + (p.roomNights || 0), 0),
       topPickups: pickups.slice(0, 5),

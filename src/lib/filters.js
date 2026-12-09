@@ -578,11 +578,13 @@ async function setDateRange(page, start, end) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. single-select dropdown (Quasar q-select) — e.g. reservation's "Reservation
-//    Status". Located by its visible label (we don't rely on a data-cy here since
-//    this control's cy isn't pinned), opened, and the matching .q-item clicked;
-//    then the field's displayed value is read back to VERIFY. Ports vhp.py's
-//    `_select_dropdown`. Returns true only when the field reads back `value`.
+// 7. single-select dropdown (Quasar q-select) — e.g. reservation's status switch.
+//    The `key` is EITHER a data-cy attribute (e.g. 'reservation-status-input' —
+//    that control has NO visible label, so data-cy is the only handle) OR a
+//    visible label text. We try data-cy first, then label. The control is opened,
+//    the matching .q-item clicked, and the field's displayed value read back to
+//    VERIFY. Ports vhp.py's `_select_dropdown`. Returns true only when the field
+//    reads back `value`.
 // ---------------------------------------------------------------------------
 async function dropdownValue(field) {
   for (const css of ['.q-field__native', '.ellipsis', '.q-field__input']) {
@@ -599,16 +601,33 @@ async function setDropdown(page, label, value) {
   await ensureFilterPanelOpen(page);
   const want = norm(value);
 
-  // Locate the q-select by its floating label, falling back to any q-select/q-field
-  // whose text mentions the label.
-  const byLabel = page.locator('.q-select', {
-    has: page.locator('.q-field__label', { hasText: new RegExp(escapeRe(label), 'i') }),
-  }).first();
-  let field = byLabel;
-  if (!(await field.count())) {
-    field = page.locator(`label.q-field:has-text(${JSON.stringify(label)}), .q-select:has-text(${JSON.stringify(label)})`).first();
+  // Locate the q-select. `label` may be a data-cy attribute (preferred: controls
+  // like reservation's status switch have NO visible label) or a visible label
+  // text. Try data-cy first — the enclosing .q-select/label.q-field so value
+  // read-back and clicking work — then fall back to the floating label, then to
+  // any q-select/q-field whose text mentions the label.
+  let field = null;
+  const byCy = page.locator(
+    `.q-select:has([data-cy=${JSON.stringify(label)}]), label.q-field:has([data-cy=${JSON.stringify(label)}])`
+  ).first();
+  if (await byCy.count()) {
+    field = byCy;
+  } else {
+    const direct = page.locator(`[data-cy=${JSON.stringify(label)}]`).first();
+    if (await direct.count()) field = direct;
   }
-  if (!(await field.count())) {
+  if (!field) {
+    const byLabel = page.locator('.q-select', {
+      has: page.locator('.q-field__label', { hasText: new RegExp(escapeRe(label), 'i') }),
+    }).first();
+    if (await byLabel.count()) {
+      field = byLabel;
+    } else {
+      const byText = page.locator(`label.q-field:has-text(${JSON.stringify(label)}), .q-select:has-text(${JSON.stringify(label)})`).first();
+      if (await byText.count()) field = byText;
+    }
+  }
+  if (!field || !(await field.count())) {
     console.log(`    (dropdown) ${JSON.stringify(label)} field NOT FOUND`);
     return false;
   }
