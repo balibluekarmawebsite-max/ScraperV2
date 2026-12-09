@@ -23,7 +23,7 @@ const hotels = require('../config/hotels');
 const reports = require('../config/reports');
 const { connect, cdpAlive, spawnDetached } = require('./lib/browser');
 const { waitForEnter } = require('./lib/prompt');
-const { applyFilters, setDropdown } = require('./lib/filters');
+const { applyFilters, setDropdown, ensureFilterPanelOpen } = require('./lib/filters');
 const { clickExportCsv } = require('./lib/export');
 
 const POS = process.argv.slice(2).filter((a) => !a.startsWith('--'));
@@ -39,6 +39,11 @@ const DO_FILTER = FLAGS.includes('--filter') || FLAGS.includes('--set-date');
 // (saved + its header printed). This reveals the exact native-CSV columns the
 // dashboard was built to parse, so the cancellation feed can reproduce them.
 const DO_PRINT = FLAGS.includes('--print-csv') || FLAGS.includes('--export');
+// --controls: after login (before SEARCH), dump EVERY filter control on the page —
+// radios, Quasar q-selects and Element-UI el-selects, with their labels / data-cy /
+// current value — so we can find a control like reservation's status view switch
+// ("Reservation" vs "In House Guest") whose exact markup we don't yet know.
+const DO_CONTROLS = FLAGS.includes('--controls');
 // --status="In House Guest": set a single-select dropdown (default label
 // "Reservation Status") before SEARCH, so we capture that view's data call and
 // confirm the dropdown control works. Value may contain spaces, so it's read from
@@ -147,6 +152,39 @@ const MAX_EVENTS = 80;
     await waitForEnter('     (log in, reach the report, then ENTER) ...');
     await page.goto(url, { waitUntil: 'domcontentloaded' }).catch(() => {});
     await page.waitForTimeout(3000);
+  }
+
+  // --controls: dump every filter control (radios, q-selects, el-selects) so we can
+  // identify an unknown one — e.g. the "Reservation" / "In House Guest" view switch.
+  if (DO_CONTROLS) {
+    try { console.log('  🔧 filter panel:', await ensureFilterPanelOpen(page)); } catch (_) { /* best-effort */ }
+    await page.waitForTimeout(600);
+    try {
+      const dump = await page.evaluate(() => {
+        const txt = (el) => ((el && el.textContent) || '').replace(/\s+/g, ' ').trim();
+        const attr = (el, a) => (el && el.getAttribute(a)) || '';
+        const out = { radios: [], qselects: [], elselects: [] };
+        document.querySelectorAll("[role='radio']").forEach((r) => {
+          const lab = attr(r, 'aria-label') || txt(r);
+          if (lab) out.radios.push({ label: lab, checked: attr(r, 'aria-checked') });
+        });
+        document.querySelectorAll('.q-select, label.q-field').forEach((s) => {
+          const label = txt(s.querySelector('.q-field__label'));
+          const value = txt(s.querySelector('.q-field__native, .ellipsis'));
+          const cyEl = s.matches('[data-cy]') ? s : s.querySelector('[data-cy]');
+          const cy = attr(cyEl, 'data-cy');
+          if (label || value || cy) out.qselects.push({ label, value, cy });
+        });
+        document.querySelectorAll('.el-select').forEach((s) => {
+          const input = s.querySelector('input');
+          out.elselects.push({ value: (input && input.value) || '', placeholder: attr(input, 'placeholder') });
+        });
+        return out;
+      });
+      console.log('  🔘 radios:    ' + JSON.stringify(dump.radios));
+      console.log('  🔽 q-selects: ' + JSON.stringify(dump.qselects));
+      console.log('  🔽 el-selects:' + JSON.stringify(dump.elselects));
+    } catch (e) { console.log('  controls dump error:', e.message); }
   }
 
   // --filter: set the date-mode radio + date range before SEARCH, and first dump
