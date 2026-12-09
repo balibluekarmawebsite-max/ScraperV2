@@ -15,6 +15,7 @@
 // To add a new report later: create src/reports/<name>.js with a parse()
 // function, then add an entry here.
 const yearly = require('../src/reports/yearlyForecastRoomOccupancy');
+const reservationDaily = require('../src/reports/reservationDaily');
 
 module.exports = {
   // 1.1 Yearly Forecast of Room Occupancy — weekly, dashboard section B.
@@ -105,5 +106,21 @@ module.exports = {
       dateMode: 'Cancel Date',
       period: { days_back: 1, include_today: false }, // yesterday only (Bali local)
     },
+  },
+
+  // 1.4 Reservation DAILY FEED — a derived JSON feed (NOT a raw CSV upload), built
+  // from TWO VHP pages and posted to /api/daily/reservation as {pickups, arrivals}.
+  // The orchestration is `jsonFeed` (see src/run.js): sub-pull 'arrivals' intercepts
+  // the Arrival List JSON (/vhpFOR/arlDisp6) over yesterday..tomorrow; sub-pull
+  // 'pickups' exports the reservation-by-creation-date CSV (created yesterday) and
+  // reads Night x Qty per agent. All the math is in src/reports/dailyJson.js.
+  //
+  // NO cadence:'daily' yet — it joins the 6 AM pull only after a live test confirms
+  // the arrivals window populates and the pickups CSV columns match.
+  'reservation-daily': {
+    name: 'Reservation (daily feed)',
+    jsonFeed: reservationDaily,
+    // snapshotDate is omitted (the build()'s payload leaves it out); the dashboard
+    // keys the data to yesterday (WITA), same as cancellation.
   },
 };

@@ -277,6 +277,66 @@ function buildDeparturePayload(propertyCode, departures, snapshotDate = null) {
   return body;
 }
 
+// Parse CSV text into an array of string[] rows (RFC-4180: quoted fields may hold
+// commas, "" escapes a quote, and newlines inside quotes are kept). VHP quotes
+// agent names like "Booking.com, T&T", so a naive split would mangle them.
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; } // "" -> literal "
+        else inQuotes = false;
+      } else field += c;
+    } else if (c === '"') {
+      inQuotes = true;
+    } else if (c === ',') {
+      row.push(field); field = '';
+    } else if (c === '\n') {
+      row.push(field); rows.push(row); row = []; field = '';
+    } else if (c === '\r') {
+      if (text[i + 1] === '\n') { /* CRLF: let the \n terminate */ }
+      else { row.push(field); rows.push(row); row = []; field = ''; } // lone CR
+    } else {
+      field += c;
+    }
+  }
+  if (field.length || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+
+// Read VHP CSV text into header-keyed dict rows. VHP exports carry a PREAMBLE before
+// the real header (a blank line + empty-cell row for reservation/departure; title
+// lines for 'Reservation By Creation Date'), so the header is the first WIDE row
+// (>= 4 non-empty cells). Blank separator rows are skipped; duplicate header names
+// collapse to the last column; values are kept verbatim (callers trim/normalize).
+// Mirrors daily_json.read_csv_rows but takes TEXT (run.js reads the file).
+function readCsvRows(text) {
+  let s = text || '';
+  if (s.charCodeAt(0) === 0xFEFF) s = s.slice(1); // strip a UTF-8 BOM
+  const rows = parseCsv(s);
+  const nonEmpty = (r) => r.filter((c) => (c || '').trim()).length;
+  let headerIdx = rows.findIndex((r) => nonEmpty(r) >= 4);
+  if (headerIdx < 0) headerIdx = rows.findIndex((r) => nonEmpty(r) >= 1);
+  if (headerIdx < 0) return [];
+  const header = rows[headerIdx].map((c) => (c || '').trim());
+  const out = [];
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r.some((c) => (c || '').trim())) continue; // blank separator
+    const d = {};
+    for (let j = 0; j < header.length; j++) {
+      if (header[j]) d[header[j]] = j < r.length ? r[j] : '';
+    }
+    out.push(d);
+  }
+  return out;
+}
+
 module.exports = {
   toIso,
   toNumber,
@@ -290,4 +350,6 @@ module.exports = {
   aggregatePickupsByCreation,
   buildReservationPayload,
   buildDeparturePayload,
+  parseCsv,
+  readCsvRows,
 };

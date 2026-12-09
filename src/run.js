@@ -22,9 +22,11 @@ const { waitForEnter } = require('./lib/prompt');
 const { applyFilters, monthTarget } = require('./lib/filters');
 const { acquireRunLock, touchRunLock, releaseRunLock } = require('./lib/lock');
 const { attemptAutoLogin } = require('./lib/autologin');
-const { uploadReportCsv, uploadDailyCsv, loadConfig, weekEnding } = require('./lib/uploader');
+const { uploadReportCsv, uploadDailyCsv, uploadDailyJson, loadConfig, weekEnding } = require('./lib/uploader');
 const { monthNameToNum, monthNumToName, windowStatus } = require('./lib/period');
 const { downloadCsv } = require('./lib/export');
+const { resolveRange, isoDate } = require('./lib/daterange');
+const { readCsvRows } = require('./reports/dailyJson');
 
 // Positional args = report key then hotel codes. Flags: --upload (push each saved CSV
 // to the dashboard), --once (single upload attempt, no retries).
@@ -101,6 +103,40 @@ async function pushToDashboard(hotel, report, file) {
     console.log(`❌ ${e.message}`);
     return { ok: false, reason: e.message };
   }
+}
+
+// Upload an aggregated JSON payload (reservation / departure feed) to /api/daily/<feed>.
+// Never throws — a failed upload is reported but doesn't abort the run.
+async function pushJsonToDashboard(hotel, report, payload) {
+  if (!hotel.property) { console.log(`  ⚠️  ${hotel.code}: no dashboard 'property' in config/hotels.js — not uploading`); return { ok: false, reason: 'no-property' }; }
+  const cfg = loadConfig();
+  if (ONCE) cfg.retryBackoffs = [];
+  if (!cfg.token) { console.log(`  ⚠️  ${hotel.code}: no dashboard token (config/dashboard.js) — not uploading`); return { ok: false, reason: 'no-token' }; }
+  const feed = report.jsonFeed.feed;
+  process.stdout.write(`  ↑ uploading ${hotel.code} -> ${hotel.property} (daily:${feed}) ... `);
+  try {
+    const res = await uploadDailyJson({ feed, payload, cfg });
+    const written = res && res.written != null ? res.written : null;
+    console.log(`✅ ok${written != null ? ` (written: ${written})` : ''}`);
+    return { ok: true, written };
+  } catch (e) {
+    console.log(`❌ ${e.message}`);
+    return { ok: false, reason: e.message };
+  }
+}
+
+// Follow a dot-path into a parsed JSON object (segments may contain '-', e.g.
+// "response.arlList.arl-list"). Returns undefined if any hop is missing.
+function getPath(obj, dotted) {
+  return String(dotted).split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
+}
+
+// Does a captured window [from..to] (ISO or VHP date strings) COVER the wanted range?
+function windowCovers(from, to, want) {
+  const { toIso } = require('./reports/dailyJson');
+  const f = toIso(from); const t = toIso(to);
+  if (!f || !t || !want) return false;
+  return f <= isoDate(want.start) && t >= isoDate(want.end); // ISO dates sort lexically
 }
 
 // Try a few robust ways to click the SEARCH button.
@@ -346,6 +382,127 @@ async function runHotel(hotel, report) {
   return { ok: false, reason: 'no-data' };
 }
 
+// JSON-FEED mode (reservation / departure): walk the report's sub-pulls, each on its
+// own VHP page with its own filters, capturing either an intercepted JSON response
+// ('json') or a native CSV export read into rows ('csv'). Then the report's build()
+// aggregates them into the dashboard JSON payload. A required sub-pull whose window
+// can't be verified aborts the feed (no wrong-window upload); an `optional` sub-pull
+// that fails is left empty (best-effort), mirroring the Python's pickups handling.
+async function runJsonFeedHotel(hotel, report) {
+  console.log(`\n################  ${hotel.code}  —  ${report.name}  ################`);
+  if (await cdpAlive(hotel.port)) {
+    console.log(`  🔗 re-attaching to the live window for ${hotel.code} (port ${hotel.port})`);
+  } else {
+    console.log(`  🪟 opening a persistent window for ${hotel.code} (port ${hotel.port})...`);
+    await spawnDetached(hotel, report.jsonFeed.subpulls[0].url, { index: hotels.indexOf(hotel) });
+  }
+  const { browser, context, page } = await connect(hotel);
+
+  const sub = {};
+  let loggedIn = false;
+  try {
+    for (const sp of report.jsonFeed.subpulls) {
+      console.log(`\n  ── sub-pull: ${sp.key} (${sp.mode})  ${sp.url}`);
+      await page.goto(sp.url, { waitUntil: 'domcontentloaded' }).catch((e) => console.log('  goto:', e.message));
+      if (!loggedIn) { await ensureLoggedIn(page, { url: sp.url }, hotel); loggedIn = true; }
+      else await page.waitForTimeout(2500);
+
+      // Filters first; periodOk tells us whether the window was positively verified.
+      let periodOk = null;
+      try { periodOk = (await applyFilters(page, sp.filters)).periodOk; }
+      catch (e) { periodOk = false; console.log('  ⚠️  filter error:', e.message); }
+
+      const bail = (reason) => {
+        if (sp.optional) { console.log(`  ⚠️  ${sp.key}: ${reason} — skipping (best-effort)`); sub[sp.key] = { rows: [], skipped: reason }; return 'skip'; }
+        console.log(`  ⛔ ${sp.key}: ${reason} — aborting feed`); return 'abort';
+      };
+
+      if (sp.periodRequired && periodOk !== true) {
+        const act = bail(`period not verified (periodOk=${periodOk})`);
+        if (act === 'skip') continue;
+        await browser.close().catch(() => {});
+        return { ok: false, reason: `period-unverified:${sp.key}` };
+      }
+
+      if (sp.mode === 'json') {
+        const want = sp.filters && sp.filters.period ? resolveRange(sp.filters.period, new Date()) : null;
+        let latest = null;
+        const handler = async (resp) => {
+          try { if (resp.url().includes(sp.captureUrl)) latest = JSON.parse(await resp.text()); } catch (_) { /* not json yet */ }
+        };
+        context.on('response', handler); // armed BEFORE search, keeps the LATEST match
+        const clicked = await tryClickSearch(page);
+        console.log(clicked ? '  → clicked SEARCH, waiting for data...' : '  → no SEARCH button (auto-load?), waiting for data...');
+        // Wait until we have a response whose window COVERS the target (or any
+        // response if the sub-pull declares no window to check), then settle briefly.
+        let chosen = null;
+        for (let i = 0; i < 50 && !chosen; i++) { // up to ~25s
+          if (latest) {
+            if (!sp.windowKeys) chosen = latest;
+            else if (windowCovers(getPath(latest, sp.windowKeys.from), getPath(latest, sp.windowKeys.to), want)) chosen = latest;
+          }
+          await page.waitForTimeout(500);
+        }
+        await page.waitForTimeout(1500);
+        context.off('response', handler);
+
+        if (!chosen && latest && sp.windowKeys) {
+          const f = getPath(latest, sp.windowKeys.from); const t = getPath(latest, sp.windowKeys.to);
+          console.log(`  📅 ${sp.key}: captured window ${f}..${t} does NOT cover ${want ? isoDate(want.start) + '..' + isoDate(want.end) : '(n/a)'}`);
+          const act = bail('window too narrow (date filter did not stick)');
+          if (act === 'skip') continue;
+          await browser.close().catch(() => {});
+          return { ok: false, reason: `window:${sp.key}` };
+        }
+        if (!chosen) {
+          const act = bail('no data captured');
+          if (act === 'skip') continue;
+          await browser.close().catch(() => {});
+          return { ok: false, reason: `no-capture:${sp.key}` };
+        }
+        const rows = getPath(chosen, sp.rowsPath) || [];
+        if (sp.windowKeys) console.log(`  📅 ${sp.key}: window ${getPath(chosen, sp.windowKeys.from)}..${getPath(chosen, sp.windowKeys.to)} OK`);
+        console.log(`  ✅ ${sp.key}: captured ${rows.length} row(s)`);
+        sub[sp.key] = { rows, json: chosen };
+      } else if (sp.mode === 'csv') {
+        const clicked = await tryClickSearch(page);
+        console.log(clicked ? '  → clicked SEARCH, loading the table...' : '  → could not find SEARCH automatically.');
+        await page.locator('.q-table__container').first().waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
+        await page.waitForTimeout(3000);
+        try {
+          fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+          const dest = path.join(OUTPUT_DIR, `${report.key}_${sp.key}_${hotel.code}_${stamp()}.csv`);
+          const { path: file, size } = await downloadCsv(page, dest, { log: (m) => console.log('  ' + m) });
+          const rows = readCsvRows(fs.readFileSync(file, 'utf8'));
+          const header = Object.keys(rows[0] || {});
+          console.log(`  ✅ ${sp.key}: CSV ${rows.length} row(s), ${size} bytes`);
+          console.log(`     header: ${JSON.stringify(header.slice(0, 14))}`);
+          sub[sp.key] = { rows, file };
+        } catch (e) {
+          const act = bail(`export failed (${e.message})`);
+          if (act === 'skip') continue;
+          await browser.close().catch(() => {});
+          return { ok: false, reason: `export-failed:${sp.key}` };
+        }
+      }
+    }
+  } catch (e) {
+    console.log('  ⚠️  json-feed error:', e.message);
+    await browser.close().catch(() => {});
+    return { ok: false, reason: `error:${e.message}` };
+  }
+
+  await browser.close().catch(() => {});
+
+  const { payload, summary } = report.jsonFeed.build(sub, { property: hotel.property, today: new Date() });
+  console.log(`  🧮 ${report.jsonFeed.feed}: arrivals=${JSON.stringify(summary.arrivals)}`
+    + `  pickups=${summary.pickupAgents} agent(s), ${summary.pickupRoomNights} room-nights`);
+  if (summary.topPickups && summary.topPickups.length) {
+    console.log(`     top pickups: ${summary.topPickups.map((p) => `${p.agent}:${p.roomNights}RN/${p.reservations}`).join(' | ')}`);
+  }
+  return { ok: true, payload, summary };
+}
+
 (async () => {
   const report = reports[REPORT_KEY];
   if (!report) {
@@ -373,8 +530,11 @@ async function runHotel(hotel, report) {
   try {
     for (const hotel of targets) {
       touchRunLock(); // re-stamp between hotels so a long run never looks stale
-      const r = await runHotel(hotel, report);
-      if (UPLOAD && r.ok && r.file) r.upload = await pushToDashboard(hotel, report, r.file);
+      const r = report.jsonFeed ? await runJsonFeedHotel(hotel, report) : await runHotel(hotel, report);
+      if (UPLOAD && r.ok) {
+        if (r.payload) r.upload = await pushJsonToDashboard(hotel, report, r.payload);
+        else if (r.file) r.upload = await pushToDashboard(hotel, report, r.file);
+      }
       results.push({ hotel: hotel.code, ...r });
     }
   } finally {
@@ -383,7 +543,9 @@ async function runHotel(hotel, report) {
 
   console.log('\n=================  SUMMARY  =================');
   for (const r of results) {
-    let line = ` ${r.ok ? '✅' : '❌'} ${r.hotel}  ${r.ok ? '→ ' + path.basename(r.file) : '(' + (r.reason || 'failed') + ')'}`;
+    const okDesc = r.file ? '→ ' + path.basename(r.file)
+      : (r.summary ? '→ arrivals ' + JSON.stringify(r.summary.arrivals) : '→ ok');
+    let line = ` ${r.ok ? '✅' : '❌'} ${r.hotel}  ${r.ok ? okDesc : '(' + (r.reason || 'failed') + ')'}`;
     if (r.upload) line += r.upload.ok ? `  ⇧ uploaded${r.upload.written != null ? ' (' + r.upload.written + ')' : ''}` : `  ⇧ upload failed (${r.upload.reason})`;
     console.log(line);
   }

@@ -169,5 +169,45 @@ check(dp.snapshotDate === '2026-10-25', 'departure payload: EXPLICIT snapshotDat
 check(!('snapshotDate' in dj.buildDeparturePayload('BKV', by2)), 'departure payload: snapshotDate omitted when not given');
 check(deepEqual(dp.departures, by2), 'departure payload: carries departures');
 
+// --- readCsvRows: VHP's blank-line + empty-row preamble before the header --------
+// Mirrors the real reservation/departure export (FAKE names — no real PII).
+const resCsv = '﻿'
+  + '\r\n'
+  + '"","","","","","",""\r\n'
+  + '"Rsv No","Reservation Name","Guest Name","Room Number","Arrival","Departure","Nights"\r\n'
+  + '"7294","ALARIC, ","Guest One MRS","505","30/10/26","04/11/26","5"\r\n'
+  + '"7294","ALARIC, ","Guest Two MR","505","30/10/26","04/11/26","5"\r\n'
+  + '"8742","BOOKING.COM  ","Guest Three MR","201","29/10/26","01/11/26","2"\r\n'
+  + '\r\n' // blank separator row in the middle
+  + '"9517","G2 TRAVEL","Guest Four","504","31/10/26","01/11/26","1"\r\n';
+const prows = dj.readCsvRows(resCsv);
+check(prows.length === 4, 'readCsvRows: skips preamble + blank rows -> 4 data rows');
+check(prows[0]['Rsv No'] === '7294' && prows[0]['Reservation Name'] === 'ALARIC, ',
+  'readCsvRows: header mapped correctly past the empty preamble (value kept verbatim)');
+check(dj.parseCsv('"Booking.com, T&T","x"\r\n')[0][0] === 'Booking.com, T&T',
+  'parseCsv: comma inside quotes stays one field');
+const pkReal = dj.aggregatePickupsReservations(prows, 'Reservation Name', 'Rsv No', 'Room Number', 'Nights');
+check(contains(pkReal, { agent: 'ALARIC', roomNights: 5, reservations: 1 }),
+  'readCsvRows+pickups: ALARIC 5/1 (guest rows collapsed)');
+eq('readCsvRows+arrivals: 1 distinct room each on 29/30/31',
+  dj.distinctRoomsByDate(prows, 'Arrival', 'Room Number', dates),
+  [{ date: '2026-10-29', rooms: 1 }, { date: '2026-10-30', rooms: 1 }, { date: '2026-10-31', rooms: 1 }]);
+
+// read_csv_rows also handles the 'Reservation By Creation Date' TITLE preamble.
+const creCsv = '﻿'
+  + 'BALI BLUE KARMA\r\n'
+  + 'Jl. Address,,,,,,,,,,,,Date: 03/11/2026\r\n'
+  + '\r\n'
+  + 'Tel +62,,,,Period: 02/11/26 - 02/11/26\r\n'
+  + 'Reservation By Creation Date\r\n'
+  + '\r\n'
+  + '"No","Created Date","Reservation Number","Reservation Name","Night","Room Quantity","Status"\r\n'
+  + '"1","2026-11-02","24099","EXPEDIA  ","5","1","Guaranted"\r\n'
+  + '"2","2026-11-02","24100","ALARIC","4","1","Guaranted"\r\n';
+const crows = dj.readCsvRows(creCsv);
+check(crows.length === 2, 'readCsvRows: skips the TITLE preamble -> 2 data rows');
+check(crows[0]['Reservation Name'] === 'EXPEDIA  ' && crows[0].Night === '5',
+  'readCsvRows: creation-date header mapped past the title lines');
+
 console.log(failed === 0 ? '\nreservationDaily: ALL PASS' : `\nreservationDaily: ${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);
