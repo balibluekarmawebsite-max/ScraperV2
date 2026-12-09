@@ -345,6 +345,17 @@ async function applyFilters(page, filters) {
     }
   }
 
+  // single "To Date" picker (e.g. the departure Expected-Departure view, which has one
+  // date field rather than a From-Until range). Resolve the wanted day from to_days
+  // (offset from today) and AND the result into periodOk, exactly like the date range —
+  // a failed set forces periodOk false so the caller's gate refuses a wrong window.
+  if (filters.toDate) {
+    const off = filters.toDate.to_days != null ? filters.toDate.to_days : (filters.toDate.days || 0);
+    const r = resolveRange({ from_days: off, to_days: off }, new Date());
+    const tOk = r ? await setSingleDate(page, filters.toDateLabel || 'To Date', r.start) : false;
+    periodOk = periodOk === null ? tOk : (periodOk && tOk);
+  }
+
   // date-type radio (e.g. cancellation's "Cancel Date") BEFORE the range, so the
   // server filters on the right date column. If the radio can't be set, the whole
   // window is unverified (VHP would filter by the wrong date, e.g. Check-in instead
@@ -579,6 +590,81 @@ async function setDateRange(page, start, end) {
   return ok;
 }
 
+// Set a SINGLE-date q-field (e.g. the departure 'To Date') to `date`, shown DD/MM/YY.
+// Located by its visible label (or data-cy), then set by TYPING, falling back to opening its
+// V-Calendar and clicking the day — verifying the field reads the date back. Ports vhp.py's
+// set_single_date. Returns true only when the field shows the wanted date (or the calendar
+// day was clicked and the field is still blank — an async render, trusted like the Python).
+async function setSingleDate(page, label, date) {
+  await ensureFilterPanelOpen(page);
+  const want = fmtVhp(date); // DD/MM/YY
+
+  // Locate the field: data-cy first, then the floating label, then any q-field text.
+  let field = page.locator(`.q-field:has([data-cy=${JSON.stringify(label)}])`).first();
+  if (!(await field.count())) {
+    field = page.locator('.q-field', { has: page.locator('.q-field__label', { hasText: new RegExp(escapeRe(label), 'i') }) }).first();
+  }
+  if (!(await field.count())) {
+    field = page.locator(`label.q-field:has-text(${JSON.stringify(label)})`).first();
+  }
+  if (!(await field.count())) { console.log(`    (to-date) ${JSON.stringify(label)} field NOT FOUND`); return false; }
+
+  const matches = (str) => {
+    const re = /(\d{1,2})\/(\d{1,2})\/(\d{2,4})/g;
+    let m;
+    while ((m = re.exec(str || '')) !== null) {
+      if ([Number(m[1]), Number(m[2]), Number(m[3]) % 100].join('/') === dmyKey(date)) return true;
+    }
+    return false;
+  };
+
+  const shown0 = await dateFieldValue(field);
+  console.log(`    (to-date) want ${want} | ${JSON.stringify(label)} shows: ${shown0 || '(blank)'}`);
+  if (matches(shown0)) return true; // already set
+
+  // 1) Type into an editable input (CTRL+A / clear, then type + Enter).
+  const editable = field.locator('input:not([readonly])').first();
+  if ((await editable.count()) && (await editable.isVisible().catch(() => false))) {
+    try {
+      await editable.click();
+      await editable.fill('');
+      await editable.type(want, { delay: 20 });
+      await editable.press('Enter');
+      await page.waitForTimeout(600);
+    } catch (_) { /* fall through to the calendar */ }
+    await closeOverlays(page);
+    if (matches(await dateFieldValue(field))) { console.log(`    (to-date) set ${want} by typing`); return true; }
+  }
+
+  // 2) Open THIS field's V-Calendar (same openers as openDateField) and click the day.
+  let opened = false;
+  for (const op of [
+    field.locator('.q-field__append .q-icon').first(),
+    field.locator("i[class*='calendar']").first(),
+    field.locator('.q-field__control').first(),
+    field.locator('input').first(),
+    field,
+  ]) {
+    try {
+      if ((await op.count()) && (await op.isVisible().catch(() => false))) {
+        await op.click({ force: true });
+        await page.waitForTimeout(700);
+        if (await page.locator('.vc-day, .q-date').first().count()) { opened = true; break; }
+      }
+    } catch (_) { /* try the next opener */ }
+  }
+  if (!opened) { console.log(`    (to-date) could not open the calendar for ${JSON.stringify(label)}`); return false; }
+
+  const clicked = await clickVcDay(page, date);
+  await page.waitForTimeout(500);
+  await closeOverlays(page);
+  const shown1 = await dateFieldValue(field);
+  let ok = matches(shown1);
+  if (!ok && !shown1 && clicked) ok = true; // calendar clicked, field blank (async) -> trust it
+  console.log(`    (to-date) want ${want} | field shows: ${shown1 || '(blank)'} -> ${ok ? 'OK' : 'NOT verified'}`);
+  return ok;
+}
+
 // ---------------------------------------------------------------------------
 // 7. single-select dropdown (Quasar q-select) — e.g. reservation's status switch.
 //    The `key` is EITHER a data-cy attribute (e.g. 'reservation-status-input' —
@@ -680,5 +766,5 @@ async function setDropdown(page, label, value) {
 
 module.exports = {
   applyFilters, monthTarget, monthTag, ensureFilterPanelOpen,
-  setDateMode, setDateRange, setDropdown,
+  setDateMode, setDateRange, setDropdown, setSingleDate,
 };

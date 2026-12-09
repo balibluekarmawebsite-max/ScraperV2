@@ -16,6 +16,7 @@
 // function, then add an entry here.
 const yearly = require('../src/reports/yearlyForecastRoomOccupancy');
 const reservationDaily = require('../src/reports/reservationDaily');
+const departureDaily = require('../src/reports/departureDaily');
 
 module.exports = {
   // 1.1 Yearly Forecast of Room Occupancy — weekly, dashboard section B.
@@ -126,5 +127,16 @@ module.exports = {
     jsonFeed: reservationDaily,
     // snapshotDate is omitted (the build()'s payload leaves it out); the dashboard
     // keys the data to yesterday (WITA), same as cancellation.
+  },
+
+  // DEPARTURE daily feed -> POST /api/daily/departure {property, departures[]}. Two CSV
+  // pulls on the Telephone-Operator page (Expected Departure for today+tomorrow, Departed
+  // for yesterday); all the math is in src/reports/departureDaily.js + dailyJson.js.
+  //
+  // NO cadence:'daily' yet — it joins the 6 AM pull only after a live test confirms the
+  // Display view switches, the To Date sets, and the departure counts look right.
+  'departure-daily': {
+    name: 'Departure (daily feed)',
+    jsonFeed: departureDaily,
   },
 };

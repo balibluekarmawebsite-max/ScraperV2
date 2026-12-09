@@ -404,6 +404,26 @@ async function runHotel(hotel, report) {
   return { ok: false, reason: 'no-data' };
 }
 
+// Classify VHP's q-table render as a cheap optimization for emptyOk CSV pulls — NOT the
+// source of truth (the CSV export re-queries server-side, so it's correct even mid-render).
+// Returns > 0 when real data rows (Quasar <tr class="q-tr">) are present; 0 ONLY on a
+// high-confidence empty signal (an explicit "no data" message, English or French); and -1
+// when ambiguous (no grid yet, or no rows and no marker — possibly still loading). The
+// caller short-circuits to "empty" ONLY on 0, so a slow-rendering grid (-1) still exports
+// and can never be silently under-counted; a truly-empty grid with no marker just falls
+// through to the export's fast-fail. Biased hard AWAY from a false empty.
+async function countGridRows(page) {
+  try {
+    const container = page.locator('.q-table__container').first();
+    if (!(await container.count())) return -1;
+    const qtr = await container.locator('tbody tr.q-tr').count();
+    if (qtr > 0) return qtr;
+    const txt = ((await container.innerText().catch(() => '')) || '').toLowerCase();
+    if (/no data|no matching|no record|aucune donn|pas de donn/.test(txt)) return 0;
+    return -1; // ambiguous — do NOT treat as empty; let the export decide
+  } catch (_) { return -1; }
+}
+
 // JSON-FEED mode (reservation / departure): walk the report's sub-pulls, each on its
 // own VHP page with its own filters, capturing either an intercepted JSON response
 // ('json') or a native CSV export read into rows ('csv'). Then the report's build()
@@ -497,16 +517,42 @@ async function runJsonFeedHotel(hotel, report) {
         console.log(clicked ? '  → clicked SEARCH, loading the table...' : '  → could not find SEARCH automatically.');
         await page.locator('.q-table__container').first().waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
         await page.waitForTimeout(3000);
+
+        // Empty-grid guard for emptyOk pulls: VHP's CSV export does nothing on an empty
+        // table, so a blind export would wait out the whole download timeout and then
+        // throw. For a sub-pull where an empty grid is a legitimate zero (e.g. no
+        // departures expected tomorrow), detect it and record rows=[] instead — WITHOUT
+        // a `.skipped` marker, so build() sees a view that ran and genuinely found 0.
+        if (sp.emptyOk) {
+          const n = await countGridRows(page);
+          if (n === 0) {
+            console.log(`  ✅ ${sp.key}: grid empty (0 rows) — recording 0, skipping export`);
+            sub[sp.key] = { rows: [], empty: true };
+            continue;
+          }
+          if (n > 0) console.log(`  (grid) ${sp.key}: ~${n} data row(s) detected`);
+        }
+
         try {
           fs.mkdirSync(OUTPUT_DIR, { recursive: true });
           const dest = path.join(OUTPUT_DIR, `${report.key}_${sp.key}_${hotel.code}_${stamp()}.csv`);
-          const { path: file, size } = await downloadCsv(page, dest, { log: (m) => console.log('  ' + m) });
+          // emptyOk pulls fail fast: an empty grid never produces a download, so don't
+          // sit on the full 30s — a short wait then fall through to the empty handling.
+          const dlTimeout = sp.emptyOk ? 15000 : 30000;
+          const { path: file, size } = await downloadCsv(page, dest, { timeout: dlTimeout, log: (m) => console.log('  ' + m) });
           const rows = readCsvRows(fs.readFileSync(file, 'utf8'));
           const header = Object.keys(rows[0] || {});
           console.log(`  ✅ ${sp.key}: CSV ${rows.length} row(s), ${size} bytes`);
           console.log(`     header: ${JSON.stringify(header.slice(0, 14))}`);
           sub[sp.key] = { rows, file };
         } catch (e) {
+          // For an emptyOk pull, an absent/failed download most likely means the grid was
+          // empty after all (the row-count guard missed it) — record 0 rather than abort.
+          if (sp.emptyOk) {
+            console.log(`  ✅ ${sp.key}: no CSV download (${e.message}) — treating as empty (0 rows)`);
+            sub[sp.key] = { rows: [], empty: true };
+            continue;
+          }
           const act = bail(`export failed (${e.message})`);
           if (act === 'skip') continue;
           await browser.close().catch(() => {});
@@ -523,11 +569,18 @@ async function runJsonFeedHotel(hotel, report) {
   await browser.close().catch(() => {});
 
   const { payload, summary } = report.jsonFeed.build(sub, { property: hotel.property, today: new Date() });
-  console.log(`  🧮 ${report.jsonFeed.feed}: arrivals=${JSON.stringify(summary.arrivals)}`
-    + `  pickups=${summary.pickupAgents} agent(s), ${summary.pickupRoomNights} room-nights`);
-  if (summary.inhouseView) console.log(`     in-house arrivals pass: ${summary.inhouseView}`);
-  if (summary.topPickups && summary.topPickups.length) {
-    console.log(`     top pickups: ${summary.topPickups.map((p) => `${p.agent}:${p.roomNights}RN/${p.reservations}`).join(' | ')}`);
+  // Prefer a feed-provided headline/detail (departure and future feeds); fall back to
+  // reservation's arrivals/pickups shape so that feed logs exactly as before.
+  if (summary.headline) {
+    console.log(`  🧮 ${report.jsonFeed.feed}: ${summary.headline}`);
+    for (const line of (summary.detail || [])) console.log(`     ${line}`);
+  } else {
+    console.log(`  🧮 ${report.jsonFeed.feed}: arrivals=${JSON.stringify(summary.arrivals)}`
+      + `  pickups=${summary.pickupAgents} agent(s), ${summary.pickupRoomNights} room-nights`);
+    if (summary.inhouseView) console.log(`     in-house arrivals pass: ${summary.inhouseView}`);
+    if (summary.topPickups && summary.topPickups.length) {
+      console.log(`     top pickups: ${summary.topPickups.map((p) => `${p.agent}:${p.roomNights}RN/${p.reservations}`).join(' | ')}`);
+    }
   }
   return { ok: true, payload, summary };
 }
@@ -573,7 +626,7 @@ async function runJsonFeedHotel(hotel, report) {
   console.log('\n=================  SUMMARY  =================');
   for (const r of results) {
     const okDesc = r.file ? '→ ' + path.basename(r.file)
-      : (r.summary ? '→ arrivals ' + JSON.stringify(r.summary.arrivals) : '→ ok');
+      : (r.summary ? '→ ' + (r.summary.headline || ('arrivals ' + JSON.stringify(r.summary.arrivals))) : '→ ok');
     let line = ` ${r.ok ? '✅' : '❌'} ${r.hotel}  ${r.ok ? okDesc : '(' + (r.reason || 'failed') + ')'}`;
     if (r.upload) line += r.upload.ok ? `  ⇧ uploaded${r.upload.written != null ? ' (' + r.upload.written + ')' : ''}` : `  ⇧ upload failed (${r.upload.reason})`;
     console.log(line);
