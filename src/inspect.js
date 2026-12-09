@@ -7,6 +7,9 @@
 //                                                   know (should show /vhpFOR/annualFcast)
 //   node src/inspect.js cancellation             -> the cancelled-reservation-guest page
 //   node src/inspect.js reservation bkubud       -> /fr/reservation on a chosen hotel
+//   node src/inspect.js reservation bkseminyak --status="In House Guest"
+//                                                 -> set the Reservation Status dropdown
+//                                                    first, to see that view's data call
 //   node src/inspect.js <full-https-url> [hotel]
 //
 // READ-ONLY: it opens the page with VHP's DEFAULT filters, clicks SEARCH to trigger
@@ -20,7 +23,7 @@ const hotels = require('../config/hotels');
 const reports = require('../config/reports');
 const { connect, cdpAlive, spawnDetached } = require('./lib/browser');
 const { waitForEnter } = require('./lib/prompt');
-const { applyFilters } = require('./lib/filters');
+const { applyFilters, setDropdown } = require('./lib/filters');
 const { clickExportCsv } = require('./lib/export');
 
 const POS = process.argv.slice(2).filter((a) => !a.startsWith('--'));
@@ -36,6 +39,12 @@ const DO_FILTER = FLAGS.includes('--filter') || FLAGS.includes('--set-date');
 // (saved + its header printed). This reveals the exact native-CSV columns the
 // dashboard was built to parse, so the cancellation feed can reproduce them.
 const DO_PRINT = FLAGS.includes('--print-csv') || FLAGS.includes('--export');
+// --status="In House Guest": set a single-select dropdown (default label
+// "Reservation Status") before SEARCH, so we capture that view's data call and
+// confirm the dropdown control works. Value may contain spaces, so it's read from
+// the raw --status=VALUE arg (not the space-splitting positional list).
+const STATUS_ARG = process.argv.slice(2).find((a) => a.startsWith('--status='));
+const STATUS = STATUS_ARG ? STATUS_ARG.slice('--status='.length) : null;
 
 // Pages we haven't wired yet, by short name (so you don't have to paste the URL).
 const SHORTCUTS = {
@@ -104,7 +113,7 @@ const MAX_EVENTS = 80;
     try {
       // Data endpoints (and any CSV export) get a much longer snippet so we see a
       // FULL row's schema — cancellation's resCancelled1Custom, and the native CSV.
-      const cap = isCsv || /Custom|annualFcast|resCancelled|Prepare|List/i.test(u) ? 6000 : 700;
+      const cap = isCsv || /Custom|annualFcast|resCancelled|Prepare|List|Disp|arl|telop|creat|vhpFOR|vhpTO/i.test(u) ? 6000 : 700;
       if (/json|text|csv|excel|octet-stream/i.test(ct)) ev.snippet = (await resp.text()).slice(0, cap);
     } catch (_) { /* body not available (e.g. routed to a download) */ }
     events.push(ev);
@@ -165,6 +174,16 @@ const MAX_EVENTS = 80;
     console.log(`  🗓  applying filter: ${JSON.stringify(spec)}`);
     const fr = await applyFilters(page, spec);
     console.log(`  → filter result: ${JSON.stringify(fr)}`);
+    await page.waitForTimeout(800);
+  }
+
+  // --status: set the Reservation Status (or named) dropdown before SEARCH, so the
+  // captured data call is that view's (e.g. "In House Guest" = already-arrived guests).
+  if (STATUS) {
+    const label = 'Reservation Status';
+    console.log(`  ⬇  setting dropdown ${JSON.stringify(label)} = ${JSON.stringify(STATUS)} ...`);
+    const ok = await setDropdown(page, label, STATUS);
+    console.log(`  → dropdown set: ${ok}`);
     await page.waitForTimeout(800);
   }
 

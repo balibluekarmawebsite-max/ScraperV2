@@ -332,6 +332,17 @@ async function applyFilters(page, filters) {
     }
   }
 
+  // single-select dropdowns (e.g. reservation's "Reservation Status" = "Reservation"
+  // or "In House Guest"). These change WHICH rows the server returns, so a failed
+  // one is as bad as a wrong date window — it forces periodOk false (like dateMode)
+  // so the caller's period gate refuses to upload data from the wrong view.
+  if (filters.dropdowns) {
+    for (const [label, value] of Object.entries(filters.dropdowns)) {
+      const ok = await setDropdown(page, label, value);
+      if (!ok) periodOk = false;
+    }
+  }
+
   // date-type radio (e.g. cancellation's "Cancel Date") BEFORE the range, so the
   // server filters on the right date column. If the radio can't be set, the whole
   // window is unverified (VHP would filter by the wrong date, e.g. Check-in instead
@@ -566,7 +577,87 @@ async function setDateRange(page, start, end) {
   return ok;
 }
 
+// ---------------------------------------------------------------------------
+// 7. single-select dropdown (Quasar q-select) — e.g. reservation's "Reservation
+//    Status". Located by its visible label (we don't rely on a data-cy here since
+//    this control's cy isn't pinned), opened, and the matching .q-item clicked;
+//    then the field's displayed value is read back to VERIFY. Ports vhp.py's
+//    `_select_dropdown`. Returns true only when the field reads back `value`.
+// ---------------------------------------------------------------------------
+async function dropdownValue(field) {
+  for (const css of ['.q-field__native', '.ellipsis', '.q-field__input']) {
+    const el = field.locator(css).first();
+    if ((await el.count())) {
+      const t = ((await el.textContent().catch(() => '')) || '').trim();
+      if (t) return t;
+    }
+  }
+  return ((await field.textContent().catch(() => '')) || '').replace(/\s+/g, ' ').trim();
+}
+
+async function setDropdown(page, label, value) {
+  await ensureFilterPanelOpen(page);
+  const want = norm(value);
+
+  // Locate the q-select by its floating label, falling back to any q-select/q-field
+  // whose text mentions the label.
+  const byLabel = page.locator('.q-select', {
+    has: page.locator('.q-field__label', { hasText: new RegExp(escapeRe(label), 'i') }),
+  }).first();
+  let field = byLabel;
+  if (!(await field.count())) {
+    field = page.locator(`label.q-field:has-text(${JSON.stringify(label)}), .q-select:has-text(${JSON.stringify(label)})`).first();
+  }
+  if (!(await field.count())) {
+    console.log(`    (dropdown) ${JSON.stringify(label)} field NOT FOUND`);
+    return false;
+  }
+
+  const cur = await dropdownValue(field);
+  if (want && norm(cur).includes(want)) {
+    console.log(`    (dropdown) ${JSON.stringify(label)} already = ${JSON.stringify(cur)}`);
+    return true;
+  }
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await field.click({ force: true }).catch(() => {});
+    await page.waitForTimeout(500);
+    const items = page.locator('.q-menu .q-item');
+    const n = await items.count();
+    if (!n) { await closeOverlays(page); continue; } // menu didn't open — retry
+
+    let picked = null;
+    const labels = [];
+    for (let k = 0; k < n; k++) {
+      const it = items.nth(k);
+      const raw = ((await it.locator('.q-item__label').first().textContent().catch(() => '')) || '')
+        || ((await it.textContent().catch(() => '')) || '');
+      labels.push(raw.replace(/\s+/g, ' ').trim());
+      if (!picked) {
+        const ln = norm(raw);
+        if (ln === want || (ln && want && ln.includes(want))) picked = it;
+      }
+    }
+    if (!picked) {
+      console.log(`    (dropdown) ${JSON.stringify(value)} not among ${JSON.stringify(labels.slice(0, 40))}`);
+      await closeOverlays(page);
+      return false; // options won't change on retry
+    }
+    await picked.scrollIntoViewIfNeeded().catch(() => {});
+    await picked.click({ force: true });
+    await page.waitForTimeout(500);
+    await closeOverlays(page);
+    const now = await dropdownValue(field);
+    if (norm(now).includes(want)) {
+      console.log(`    (dropdown) ${JSON.stringify(label)} -> ${JSON.stringify(now)}`);
+      return true;
+    }
+  }
+  console.log(`    (dropdown) ${JSON.stringify(label)} could NOT be set to ${JSON.stringify(value)}`);
+  return false;
+}
+
 module.exports = {
   applyFilters, monthTarget, monthTag, ensureFilterPanelOpen,
-  setDateMode, setDateRange,
+  setDateMode, setDateRange, setDropdown,
 };
