@@ -42,7 +42,9 @@ let failures = 0;
 for (const key of dailyKeys) {
   console.log(`\n==================  DAILY FEED: ${key}  ==================`);
   // process.execPath = this same Node binary, so the child uses the same runtime.
-  const res = spawnSync(process.execPath, [runJs, key, '--upload', ...PASS_THROUGH], {
+  // --unattended: the morning pull has no human to answer a prompt, so run.js must skip a
+  // logged-out hotel (with a loud alert) instead of hanging forever on a login/SEARCH wait.
+  const res = spawnSync(process.execPath, [runJs, key, '--upload', '--unattended', ...PASS_THROUGH], {
     stdio: 'inherit',
   });
   // status is null if the child was killed by a signal — count that as a failure.

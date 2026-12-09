@@ -33,6 +33,11 @@ const { readCsvRows } = require('./reports/dailyJson');
 const ARGS = process.argv.slice(2);
 const UPLOAD = ARGS.includes('--upload');
 const ONCE = ARGS.includes('--once');
+// A human is at the keyboard and can be prompted ONLY when stdin is a real TTY and the
+// caller didn't force batch mode. The 6 AM morning pull (daily.js passes --unattended,
+// and Task Scheduler gives no TTY) must NEVER block on a prompt — a prompt with no one
+// to answer hangs the whole pull forever. Unattended, we alert and skip instead.
+const INTERACTIVE = !ARGS.includes('--unattended') && !!process.stdin.isTTY;
 const POSITIONAL = ARGS.filter((a) => !a.startsWith('--'));
 const REPORT_KEY = POSITIONAL[0] || 'yearly-forecast';
 const HOTEL_FILTER = POSITIONAL.slice(1);
@@ -186,7 +191,7 @@ async function ensureLoggedIn(page, report, hotel) {
     if (await searchButtonReady(page)) { needLogin = false; break; }
     await page.waitForTimeout(500);
   }
-  if (!needLogin) return;
+  if (!needLogin) return true;
 
   console.log(`  🔑 Session not active for ${hotel.code}.`);
 
@@ -207,15 +212,27 @@ async function ensureLoggedIn(page, report, hotel) {
     console.log(`  🔓 auto-login succeeded for ${hotel.code}`);
     await page.goto(report.url, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(3000);
-    return;
+    return true;
   }
 
-  // Manual fallback.
-  console.log(`  🔑 please log in in the ${hotel.code} browser window.`);
-  await page.goto(`https://e1-vhp.com/login?hotelcode=${hotel.code}`, { waitUntil: 'domcontentloaded' }).catch(() => {});
-  await waitForEnter('     Log in (password + CAPTCHA + 2FA), reach the dashboard, then press ENTER...');
-  await page.goto(report.url, { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(3000);
+  // Auto-login couldn't recover the session. If a human is here, let them log in.
+  if (INTERACTIVE) {
+    console.log(`  🔑 please log in in the ${hotel.code} browser window.`);
+    await page.goto(`https://e1-vhp.com/login?hotelcode=${hotel.code}`, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    await waitForEnter('     Log in (password + CAPTCHA + 2FA), reach the dashboard, then press ENTER...');
+    await page.goto(report.url, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(3000);
+    return true;
+  }
+
+  // Unattended (the 6 AM pull): a prompt would hang forever with no one to answer, which
+  // would stall EVERY remaining hotel and feed. So alert loudly and skip this hotel — the
+  // others still complete. The breaker already recorded the failed attempt; three in a row
+  // disables auto-login until a human logs in, which is the intended safety stop.
+  console.log(`  ❗ LOGIN REQUIRED — ${hotel.code}: the session expired and auto-login could not recover it.`);
+  console.log(`     Running unattended, so ${hotel.code} is SKIPPED this round (the other hotels/feeds go on).`);
+  console.log(`     To restore it, log in by hand in the ${hotel.code} VHP window (password + CAPTCHA + 2FA).`);
+  return false;
 }
 
 async function runHotel(hotel, report) {
@@ -307,8 +324,12 @@ async function runHotel(hotel, report) {
 
   await page.goto(report.url, { waitUntil: 'domcontentloaded' });
 
-  // Wait for VHP's re-auth to settle; log in inline if the session is gone.
-  await ensureLoggedIn(page, report, hotel);
+  // Wait for VHP's re-auth to settle; log in inline if the session is gone. Unattended,
+  // ensureLoggedIn returns false instead of hanging on a prompt — skip this hotel cleanly.
+  if (!(await ensureLoggedIn(page, report, hotel))) {
+    await browser.close().catch(() => {});
+    return { ok: false, reason: 'login-required' };
+  }
 
   // Apply the report's filters (month picker, checkboxes, Segment Code untick)
   // BEFORE arming capture + clicking SEARCH, so we save the FILTERED response and
@@ -366,8 +387,9 @@ async function runHotel(hotel, report) {
     for (let i = 0; i < 40 && !saved && !rejected; i++) await page.waitForTimeout(500); // up to 20s
   }
 
-  // Manual fallback: let the user click SEARCH themselves.
-  if (!saved && !rejected) {
+  // Manual fallback: let the user click SEARCH themselves — only when a human is here.
+  // Unattended we never block; we fall through to the "no data" result below.
+  if (!saved && !rejected && INTERACTIVE) {
     console.log('  Set the filters and click SEARCH in the browser window,');
     await waitForEnter('  then press ENTER here...');
     for (let i = 0; i < 20 && !saved && !rejected; i++) await page.waitForTimeout(500); // up to 10s
@@ -404,7 +426,13 @@ async function runJsonFeedHotel(hotel, report) {
     for (const sp of report.jsonFeed.subpulls) {
       console.log(`\n  ── sub-pull: ${sp.key} (${sp.mode})  ${sp.url}`);
       await page.goto(sp.url, { waitUntil: 'domcontentloaded' }).catch((e) => console.log('  goto:', e.message));
-      if (!loggedIn) { await ensureLoggedIn(page, { url: sp.url }, hotel); loggedIn = true; }
+      if (!loggedIn) {
+        if (!(await ensureLoggedIn(page, { url: sp.url }, hotel))) {
+          await browser.close().catch(() => {});
+          return { ok: false, reason: 'login-required' };
+        }
+        loggedIn = true;
+      }
       else await page.waitForTimeout(2500);
 
       // Filters first; periodOk tells us whether the window was positively verified.
