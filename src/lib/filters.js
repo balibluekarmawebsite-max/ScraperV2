@@ -333,9 +333,12 @@ async function applyFilters(page, filters) {
   }
 
   // date-type radio (e.g. cancellation's "Cancel Date") BEFORE the range, so the
-  // server filters on the right date column.
+  // server filters on the right date column. If the radio can't be set, the whole
+  // window is unverified (VHP would filter by the wrong date, e.g. Check-in instead
+  // of Cancel) — mark periodOk false so the caller's gate blocks the upload.
   if (filters.dateMode) {
-    await setDateMode(page, filters.dateMode);
+    const modeOk = await setDateMode(page, filters.dateMode);
+    if (!modeOk) periodOk = false;
   }
 
   // V-Calendar "From - Until" range, resolved from the report's period spec

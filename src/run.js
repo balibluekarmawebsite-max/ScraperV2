@@ -24,6 +24,7 @@ const { acquireRunLock, touchRunLock, releaseRunLock } = require('./lib/lock');
 const { attemptAutoLogin } = require('./lib/autologin');
 const { uploadReportCsv, uploadDailyCsv, loadConfig, weekEnding } = require('./lib/uploader');
 const { monthNameToNum, monthNumToName, windowStatus } = require('./lib/period');
+const { downloadCsv } = require('./lib/export');
 
 // Positional args = report key then hotel codes. Flags: --upload (push each saved CSV
 // to the dashboard), --once (single upload attempt, no retries).
@@ -287,6 +288,39 @@ async function runHotel(hotel, report) {
       console.log('  ⚠️  filter error (the window will be checked against the data):', e.message);
     }
     armed = true;
+  }
+
+  // EXPORT-CSV reports (e.g. cancellation): don't intercept JSON. Click SEARCH to
+  // load the filtered rows, then trigger VHP's native "Export to CSV" and save the
+  // downloaded file — we upload it VERBATIM (the dashboard parses VHP's native CSV).
+  // This runs INSTEAD of the JSON-capture wait below and returns directly.
+  if (report.exportCsv) {
+    // Period gate: export ONLY when the window was positively set+verified
+    // (periodOk === true). A failed radio/date-range makes applyFilters return
+    // false/null; either way we refuse rather than upload the wrong day.
+    if (report.periodRequired && periodOk !== true) {
+      console.log(`  ⛔ REJECTED: date window not verified (periodOk=${periodOk}); not exporting — would be the wrong day.`);
+      await browser.close().catch(() => {});
+      return { ok: false, reason: 'period-unverified' };
+    }
+    const clicked = await tryClickSearch(page);
+    console.log(clicked ? '  → clicked SEARCH, loading the table...' : '  → could not find SEARCH automatically.');
+    // Wait for the results table to render (a cold morning load can be slow; the
+    // export button is located relative to it), then a short settle for the rows.
+    await page.locator('.q-table__container').first().waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(3000);
+    try {
+      fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+      const dest = path.join(OUTPUT_DIR, `${report.key}_${hotel.code}_${stamp()}.csv`);
+      const { path: file, size } = await downloadCsv(page, dest, { log: (m) => console.log('  ' + m) });
+      console.log(`  💾 saved native CSV: ${file} (${size} bytes)`);
+      await browser.close().catch(() => {});
+      return { ok: true, file };
+    } catch (e) {
+      console.log('  ⚠️  export failed:', e.message);
+      await browser.close().catch(() => {});
+      return { ok: false, reason: 'export-failed' };
+    }
   }
 
   // Trigger the report if the data hasn't already arrived during load.

@@ -77,4 +77,32 @@ module.exports = {
       segmentUntick: ['COMPLIMENT', 'HOUSE USE'],
     },
   },
+
+  // 1.3 Cancellation DAILY FEED — the cancelled-reservation-guest report, filtered
+  // to Cancel Date = YESTERDAY. Unlike the JSON-interception reports above, this one
+  // uploads VHP's NATIVE "Export to CSV" file VERBATIM: the dashboard's
+  // /api/daily/cancellation parser was built for VHP's native layout (22 columns, a
+  // BOM, a TOTAL row, thousand-separated Room Rate, a derived Reservation Status) and
+  // the old Python scraper posted that exact file — reproducing it from the JSON would
+  // silently drift. So `exportCsv: true` tells src/run.js to click Export to CSV and
+  // save the download instead of parsing a captured response. See src/lib/export.js.
+  //
+  // NOTE: cadence:'daily' is deliberately NOT set yet — it joins the 6 AM pull only
+  // after a live one-hotel test confirms the download+upload round-trips.
+  'cancellation-daily': {
+    name: 'Cancelled Reservation Guest (daily)',
+    url: 'https://e1-vhp.com/fr/report/cancelled-reservation-guest',
+    exportCsv: true,
+    // Daily feed -> /api/daily/cancellation. The dashboard reads each row's Cancel
+    // Date from the file and dedups, so this feed sends NO snapshotDate.
+    daily: { feed: 'cancellation', snapshotDate: false },
+    // The window must be Cancel Date = yesterday. periodRequired makes src/run.js
+    // refuse to export unless applyFilters positively set AND verified both the
+    // "Cancel Date" radio and the date range (periodOk === true).
+    periodRequired: true,
+    filters: {
+      dateMode: 'Cancel Date',
+      period: { days_back: 1, include_today: false }, // yesterday only (Bali local)
+    },
+  },
 };

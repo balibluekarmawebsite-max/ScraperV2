@@ -21,6 +21,7 @@ const reports = require('../config/reports');
 const { connect, cdpAlive, spawnDetached } = require('./lib/browser');
 const { waitForEnter } = require('./lib/prompt');
 const { applyFilters } = require('./lib/filters');
+const { clickExportCsv } = require('./lib/export');
 
 const POS = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const FLAGS = process.argv.slice(2).filter((a) => a.startsWith('--'));
@@ -67,42 +68,6 @@ function interesting(u) {
 }
 
 const MAX_EVENTS = 80;
-
-// Open VHP's printer menu (right-most round toolbar button before the table) and
-// click the "Print CSV" row — ports vhp.py export_print_csv.
-async function clickPrintCsv(page) {
-  await page.keyboard.press('Escape').catch(() => {}); // clear any stray menu
-  const buttons = page.locator(
-    "xpath=(//div[contains(@class,'q-table__container')])[1]/preceding::button[contains(@class,'q-btn--round')]",
-  );
-  const n = await buttons.count();
-  if (!n) { console.log('  (print) no round toolbar buttons found before the table'); return false; }
-  for (let i = n - 1; i >= 0; i--) { // printer is the right-most icon; try it first
-    const btn = buttons.nth(i);
-    try { await btn.scrollIntoViewIfNeeded(); await btn.click({ force: true }); } catch (_) { continue; }
-    const items = page.locator('.q-menu .q-item');
-    const end = Date.now() + 3000;
-    while (Date.now() < end && !(await items.count())) await page.waitForTimeout(200);
-    const c = await items.count();
-    if (!c) continue;
-    const labels = [];
-    let exact = null; let anyCsv = null;
-    for (let j = 0; j < c; j++) {
-      const t = ((await items.nth(j).textContent().catch(() => '')) || '').replace(/\s+/g, ' ').trim();
-      if (t) labels.push(t);
-      const up = t.toUpperCase();
-      if (up === 'PRINT CSV' && !exact) exact = items.nth(j);
-      else if (up.includes('CSV') && !anyCsv) anyCsv = items.nth(j);
-    }
-    console.log(`  (print) menu: ${JSON.stringify(labels.slice(0, 12))}`);
-    const pick = exact || anyCsv;
-    if (pick) { await pick.click({ force: true }); console.log('  (print) clicked the CSV export row'); return true; }
-    await page.keyboard.press('Escape').catch(() => {});
-    await page.waitForTimeout(300);
-  }
-  console.log('  (print) no CSV row found in any toolbar menu');
-  return false;
-}
 
 (async () => {
   if (!(await cdpAlive(hotel.port))) {
@@ -224,7 +189,7 @@ async function clickPrintCsv(page) {
   // server response (intercepted above) or a browser download (saved below).
   if (DO_PRINT) {
     console.log('\n  🖨  triggering native Print CSV export ...');
-    await clickPrintCsv(page);
+    await clickExportCsv(page, (m) => console.log('  ' + m));
     await page.waitForTimeout(9000);
   }
 
