@@ -25,6 +25,10 @@ module.exports = {
   // and COMPLIMENT / HOUSE USE unticked in Segment Code so the numbers are NET.
   'yearly-forecast': {
     name: 'Yearly Forecast Of Room Occupancy',
+    // cadence 'weekly' = part of the Friday pull (src/weekly.js / run-weekly.bat), alongside
+    // the Section C reservation feed. This flag alone enrolls it — nothing to change in
+    // weekly.js or the .bat. Live-tested 2026-12-10 on bkseminyak (written 12, via vhp).
+    cadence: 'weekly',
     url: 'https://e1-vhp.com/fr/report/yearly-forecast-of-room-occupancy',
     captureUrl: '/vhpFOR/annualFcast',
     excludeUrl: 'Prepare',
@@ -160,10 +164,10 @@ module.exports = {
   // range being set AND verified on screen, so a failed picker SKIPS rather than posts a
   // wrong window.
   //
-  // cadence:'weekly' is DOCUMENTATION only — this is NOT in the 6 AM daily pull (daily.js
-  // runs cadence:'daily'); it gets its own FRIDAY schedule once live-tested. No requireVia:
-  // the dashboard parses VHP's native export (the old scraper required only ok:true here
-  // too); run.js logs the `via` the dashboard reports so we can harden later if wanted.
+  // cadence:'weekly' enrolls this in the Friday pull (src/weekly.js / run-weekly.bat) — it is
+  // NOT in the 6 AM daily pull (daily.js runs cadence:'daily'). No requireVia: the dashboard
+  // parses VHP's native export (the old scraper required only ok:true here too); run.js logs
+  // the `via` the dashboard reports so we can harden later if wanted.
   'reservation-weekly': {
     name: 'Reservation by Creation Date (weekly — Section C)',
     cadence: 'weekly',
