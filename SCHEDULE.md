@@ -14,19 +14,65 @@ always-on PC, with no manual command.
 3. Writes a log to `logs\daily-YYYYMMDD-HHMMSS.log` and exits non-zero if any feed
    failed (so the scheduled task's **Last Run Result** flags a bad morning).
 
-Right now that's the **occupancy** feed (`yearly-forecast-pickup` →
-`/api/daily/pickup`). As more daily feeds are added, they carry `cadence: 'daily'`
-and **join this same run automatically** — nothing here needs changing, and because
-step 1 pulls the latest code, they start running on their own.
+As of 2026-12-10 that's **four feeds** — occupancy (`→ /api/daily/pickup`),
+cancellation, reservation and departure — each tagged `cadence: 'daily'`. New feeds
+**join this same run automatically** just by carrying that tag — nothing here needs
+changing, and because step 1 pulls the latest code, they start running on their own.
 
 ## Prerequisites (one-time)
 
 - The PC stays **on and logged into Windows**. Locking the screen is fine; signing
   out or shutting down is not (the scheduled task runs inside your session so it can
   reach the Chrome windows).
-- The **3 VHP Chrome windows stay open and signed in** (ports 9222 / 9223 / 9224),
-  exactly as they are now. `node src/open.js` opens them if they ever get closed.
+- The **3 VHP Chrome windows** (ports 9222 / 9223 / 9224) need to be open and signed
+  in. You no longer babysit this by hand — the **keep-alive** task (next section) keeps
+  them signed in and re-opens / re-logs-in any that drop.
 - `node` and `git` work from a normal PowerShell prompt (they already do).
+
+## Keep the windows alive & survive a restart (one-time)
+
+The 6 AM pull only works if the 3 VHP windows are open and signed in. `keepalive` does
+that for you — and, crucially, recovers them on its own after a restart (that's what was
+missing before: nothing kept the sessions alive or re-opened them, so a reboot left all
+three logged out by morning).
+
+Set it to start automatically at every Windows logon:
+
+```bat
+schtasks /create /tn "ScraperV2 Keepalive" /tr "C:\Users\USER\ScraperV2\startup.bat" /sc onlogon /f
+```
+
+`startup.bat` launches `node src/keepalive.js --heal` in a minimized window. It:
+
+- **opens** any of the 3 windows that aren't open (e.g. after a reboot),
+- **auto-logs-in** any that are signed out (password + CAPTCHA, under the *same* circuit
+  breaker as the 6 AM run — it stops itself well before VHP's lockout threshold), and
+- **refreshes** the signed-in ones every 8 min so VHP's idle timeout never logs them out.
+
+It has a single-instance guard, so logging on twice won't stack copies.
+
+### To actually survive a reboot: turn on Windows auto-logon
+
+A task that runs "at logon" (this one *and* the 6 AM pull) only fires once someone is
+**logged into Windows**. After a reboot for a Windows update, the PC normally sits at the
+password screen, so nothing runs until a human signs in. To make the PC come back fully on
+its own, enable **Windows auto-logon**:
+
+1. Press `Win+R`, type `netplwiz`, Enter.
+2. Select your user, **untick** "Users must enter a user name and password to use this
+   computer", click Apply, and type the password when prompted.
+
+Then: reboot → Windows signs in by itself → the logon task opens + logs in the 3 windows →
+keep-alive holds them → the 6 AM pull finds them live. Hands-off.
+
+### Start it now (without waiting for a logon)
+
+```bat
+.\startup.bat
+```
+
+Then open the newest `logs\keepalive-*.log`: you should see each hotel `refreshed`, or —
+if one was closed or logged out — `opening...` / `auto-login OK — session restored`.
 
 ## Set up the 6am task
 
