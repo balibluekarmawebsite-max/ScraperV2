@@ -10,6 +10,8 @@
 //                                               ends on YESTERDAY (cancellation = N:1)
 //   'last_7_days'                            -> today-6 .. today
 //   'current_month'                          -> 1st of this month .. today
+//   'last_complete_week'                     -> last Fri..Thu week (Section C) —
+//                                               end === uploader.weekEnding's Thursday
 // resolveRange returns { start, end } as Date objects at LOCAL midnight (the PC's
 // clock is Bali time, exactly like the Python), or null to leave VHP's default.
 //
@@ -47,6 +49,28 @@ function fmtVhp(d) {
   return `${z(d.getDate())}/${z(d.getMonth() + 1)}/${String(d.getFullYear()).slice(-2)}`;
 }
 
+// The Thursday that ENDS the current Fri->Thu reporting week — the most recent
+// Thursday on or before `d` (today itself if `d` is a Thursday). This mirrors
+// uploader.js `weekEnding` exactly; a daterange.test cross-check asserts the two
+// never drift, so a Section C date range and its uploaded `week_ending` label
+// always land on the SAME Thursday and a week can't be mislabeled.
+function thursdayOnOrBefore(d = new Date()) {
+  const base = atMidnight(d);
+  const pyWeekday = (base.getDay() + 6) % 7; // JS Sun=0..Sat=6 -> Mon=0..Sun=6
+  const back = (pyWeekday - 3 + 7) % 7;      // days since Thursday(3)
+  return addDays(base, -back);
+}
+
+// The last Fri->Thu reporting week as { start:Friday, end:Thursday }. `end` is
+// thursdayOnOrBefore(today) and `start` is the Friday 6 days before it — exactly
+// the 7-day window the dashboard's Section C ("full replace of one week") expects.
+// On a THURSDAY run `end` is today (the week is still closing), so Section C is
+// scheduled on FRIDAY, when `end` is yesterday and the week is complete.
+function lastCompleteWeek(today = new Date()) {
+  const end = thursdayOnOrBefore(today);
+  return { start: addDays(end, -6), end };
+}
+
 // Resolve a report's `period` to { start, end } Dates (or null = leave default).
 // `today` is injectable so this is deterministic in tests and matches a caller's
 // effective "today" (e.g. a re-pull targeting a specific day).
@@ -58,6 +82,7 @@ function resolveRange(period, today = new Date()) {
     if (period === 'current_month') {
       return { start: new Date(base.getFullYear(), base.getMonth(), 1), end: base };
     }
+    if (period === 'last_complete_week') return lastCompleteWeek(base);
     return null;
   }
   if (typeof period !== 'object') return null;
@@ -95,5 +120,7 @@ module.exports = {
   isoDate,
   fmtVhp,
   resolveRange,
+  thursdayOnOrBefore,
+  lastCompleteWeek,
   prevTodayTomorrow,
 };

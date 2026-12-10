@@ -143,4 +143,34 @@ module.exports = {
     cadence: 'daily',
     jsonFeed: departureDaily,
   },
+
+  // 1.6 Reservation WEEKLY feed — dashboard SECTION C. The reservation-by-creation-date
+  // report (the SAME VHP page the daily reservation feed reads for its pickups sub-pull)
+  // exported for ONE full Friday->Thursday week and uploaded VERBATIM to /api/import as
+  // section C — "a full replace of that week's market-segment rows" (the old Python
+  // scraper's config.py reservation-by-creation-date, vhpscraperdata
+  // VHP_JOBS_INTEGRATION.md §6). This closes the last parity gap with that scraper.
+  //
+  // Mechanics: exportCsv (VHP's native "Export to CSV", exactly like cancellation) +
+  // `section:'C'` routes through src/run.js's existing export + /api/import upload path
+  // (pushToDashboard's section branch) — no new run.js/uploader code. The window is
+  // 'last_complete_week' (Fri..Thu ending last Thursday); that Thursday ALWAYS equals the
+  // uploader's `week_ending` label (a daterange cross-check test asserts it), so a
+  // wrong/partial week can never be mislabeled. periodRequired gates the upload on the
+  // range being set AND verified on screen, so a failed picker SKIPS rather than posts a
+  // wrong window.
+  //
+  // cadence:'weekly' is DOCUMENTATION only — this is NOT in the 6 AM daily pull (daily.js
+  // runs cadence:'daily'); it gets its own FRIDAY schedule once live-tested. No requireVia:
+  // the dashboard parses VHP's native export (the old scraper required only ok:true here
+  // too); run.js logs the `via` the dashboard reports so we can harden later if wanted.
+  'reservation-weekly': {
+    name: 'Reservation by Creation Date (weekly — Section C)',
+    cadence: 'weekly',
+    url: 'https://e1-vhp.com/fr/reservation-by-creation-date',
+    exportCsv: true,
+    section: 'C',
+    periodRequired: true,
+    filters: { period: 'last_complete_week' },
+  },
 };

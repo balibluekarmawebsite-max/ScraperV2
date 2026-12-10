@@ -2,6 +2,7 @@
 // _period_range + daily_json.prev_today_tomorrow). Deterministic: every case
 // passes a FIXED `today` so it never depends on the real clock. Part of `npm test`.
 const dr = require('../src/lib/daterange');
+const { weekEnding } = require('../src/lib/uploader');
 
 let failed = 0;
 const eq = (name, got, want) => {
@@ -69,6 +70,38 @@ eq('addDays negative crosses month', dr.isoDate(dr.addDays(new Date(2026, 11, 1)
   eq('ptt yesterday', y, '2026-12-07');
   eq('ptt today', t, '2026-12-08');
   eq('ptt tomorrow', m, '2026-12-09');
+}
+
+// 'last_complete_week' — the Fri->Thu window dashboard Section C expects.
+// Dec 11 2026 is a Friday, so the last complete week is Fri Dec 4 .. Thu Dec 10.
+{
+  const FRI = new Date(2026, 11, 11); // Friday
+  const r = dr.resolveRange('last_complete_week', FRI);
+  eq('last_complete_week start = Friday', dr.isoDate(r.start), '2026-12-04');
+  eq('last_complete_week end = Thursday', dr.isoDate(r.end), '2026-12-10');
+  const w = dr.lastCompleteWeek(FRI);
+  eq('lastCompleteWeek end = Thursday', dr.isoDate(w.end), '2026-12-10');
+}
+
+// SAFETY INVARIANT: for EVERY weekday, lastCompleteWeek is a 7-day Fri->Thu window
+// AND its end equals uploader.weekEnding for that same day — so a Section C CSV's
+// scraped range can never be labeled with a different week_ending. 28 days covers
+// every weekday (incl. a Thursday run, where that week's Thursday is "today").
+{
+  let bad = 0;
+  for (let i = 0; i < 28; i++) {
+    const d = new Date(2026, 10, 15 + i); // Nov 15 2026 onward
+    const { start, end } = dr.lastCompleteWeek(d);
+    const spanOk = Math.round((end - start) / 86400000) === 6;
+    const friOk = start.getDay() === 5; // Friday
+    const thuOk = end.getDay() === 4;    // Thursday
+    const matchesWeekEnding = dr.isoDate(end) === weekEnding(d);
+    if (!(spanOk && friOk && thuOk && matchesWeekEnding)) {
+      bad++;
+      console.log(`    detail ${d.toDateString()} -> ${dr.isoDate(start)}..${dr.isoDate(end)} weekEnding=${weekEnding(d)}`);
+    }
+  }
+  eq('lastCompleteWeek: Fri->Thu 7d & end==weekEnding (28 days)', bad, 0);
 }
 
 if (failed === 0) {
