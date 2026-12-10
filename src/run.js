@@ -144,7 +144,12 @@ function windowCovers(from, to, want) {
   return f <= isoDate(want.start) && t >= isoDate(want.end); // ISO dates sort lexically
 }
 
-// Try a few robust ways to click the SEARCH button.
+// Try a few robust ways to click the SEARCH button. Retries for a few seconds: on a
+// cold/slow SPA load — or right after a month change re-renders the toolbar (Section B
+// sets the picker to January, which can leave SEARCH a beat late or an Element-UI panel
+// briefly over it) — a single pass can miss it. From the 2nd pass we press Escape first
+// to clear any stray popup, and scroll SEARCH into view before clicking. The happy path
+// (button present on pass 0) is unchanged, so the other feeds behave exactly as before.
 async function tryClickSearch(page) {
   const candidates = [
     () => page.getByRole('button', { name: /search/i }),
@@ -152,16 +157,22 @@ async function tryClickSearch(page) {
     () => page.locator('[class*="search" i]'),
     () => page.getByText(/^\s*SEARCH\s*$/),
   ];
-  for (const make of candidates) {
-    try {
-      const loc = make().first();
-      if ((await loc.count()) > 0 && (await loc.isVisible())) {
-        await loc.click({ timeout: 3000 });
-        return true;
-      }
-    } catch (_) { /* try next strategy */ }
+  const deadline = Date.now() + 8000;
+  for (let pass = 0; ; pass++) {
+    if (pass > 0) await page.keyboard.press('Escape').catch(() => {}); // clear a stray overlay
+    for (const make of candidates) {
+      try {
+        const loc = make().first();
+        if ((await loc.count()) > 0 && (await loc.isVisible())) {
+          await loc.scrollIntoViewIfNeeded().catch(() => {});
+          await loc.click({ timeout: 3000 });
+          return true;
+        }
+      } catch (_) { /* try next strategy */ }
+    }
+    if (Date.now() >= deadline) return false;
+    await page.waitForTimeout(500);
   }
-  return false;
 }
 
 // Is the VHP login form showing? (password field is the reliable signal)
