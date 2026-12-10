@@ -157,35 +157,50 @@ async function tryClickSearch(page) {
     () => page.locator('[class*="search" i]'),
     () => page.getByText(/^\s*SEARCH\s*$/),
   ];
+  // The SEARCH <button> itself, by its exact label, for the dispatch fallback.
+  // We do NOT require visibility for this one: the diagnostic showed the real
+  // button rendered OFF-SCREEN on cold-expanded hotels (bkubud/bkvillage) —
+  // rect at negative coords, visible:false, disabled:false — so a normal click
+  // never fires. Kept to a real <button> labelled exactly "search" so we never
+  // dispatch to a search icon or a text input by mistake.
+  const searchBtn = () => page.locator('button').filter({ hasText: /^\s*search\s*$/i }).first();
+
   const deadline = Date.now() + 8000;
   for (let pass = 0; ; pass++) {
     if (pass > 0) await page.keyboard.press('Escape').catch(() => {}); // clear a stray overlay
+
+    // (a) Normal click when the button is on-screen and actionable. This respects
+    //     actionability, so it won't fire through a popup on top of SEARCH (it
+    //     throws instead) and won't click an off-screen element — both of which
+    //     we handle in (b).
     for (const make of candidates) {
-      let loc;
       try {
-        loc = make().first();
-        if ((await loc.count()) === 0 || !(await loc.isVisible())) continue;
-      } catch (_) { continue; }
-      // 1) Normal click — respects actionability, so it will NOT fire through a
-      //    modal/popup sitting on top of SEARCH (it throws instead). That is the
-      //    failure we saw on cold-expanded hotels (bkubud/bkvillage): the month
-      //    picker's el-picker-panel or the segment q-menu was still settling over
-      //    the button, so the click was refused and we reported "not found".
-      try {
-        await loc.scrollIntoViewIfNeeded().catch(() => {});
-        await loc.click({ timeout: 2000 });
-        return true;
-      } catch (_) { /* probably covered by a leftover overlay — fall through */ }
-      // 2) The button IS there but something is over it: dispatch the click event
-      //    straight to the element. This bypasses hit-testing, so a leftover
-      //    el-picker-panel / q-menu can't swallow it. Safe here because we target
-      //    the SEARCH button specifically, and SEARCH is always meant to be live
-      //    once filters are set (Section C proves the same button clicks fine).
-      try {
-        await loc.dispatchEvent('click');
-        return true;
-      } catch (_) { /* try next strategy */ }
+        const loc = make().first();
+        if ((await loc.count()) > 0 && (await loc.isVisible())) {
+          await loc.scrollIntoViewIfNeeded().catch(() => {});
+          await loc.click({ timeout: 2000 });
+          return true;
+        }
+      } catch (_) { /* covered / animating — fall through to the dispatch fallback */ }
     }
+
+    // (b) Button present but not clickable (off-screen OR covered by a leftover
+    //     el-picker-panel / q-menu): fire its click handler directly.
+    //     dispatchEvent skips ALL actionability checks — visibility, position,
+    //     occlusion, stability — so an off-screen-but-live SEARCH still runs.
+    //     This is exactly what the user does by hand (a manual click captures),
+    //     just reached programmatically. The caller's capture/table wait then
+    //     decides success, so a no-op dispatch simply falls through to "no data".
+    try {
+      const btn = searchBtn();
+      if ((await btn.count()) > 0) {
+        await btn.scrollIntoViewIfNeeded().catch(() => {});
+        await btn.dispatchEvent('click');
+        console.log('  (search) button not actionable (off-screen/covered) — dispatched click directly');
+        return true;
+      }
+    } catch (_) { /* keep trying within the deadline */ }
+
     if (Date.now() >= deadline) {
       await logSearchDiag(page).catch(() => {}); // say WHY, so a miss isn't a mystery
       return false;
@@ -214,18 +229,34 @@ async function logSearchDiag(page) {
           const r = b.getBoundingClientRect();
           const hasBox = r.width > 0 && r.height > 0;
           const top = hasBox ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+          // Why might it be off-screen? A transformed ancestor (a drawer mid-slide)
+          // or a hidden offsetParent are the usual causes — record both.
+          let xform = null;
+          for (let el = b, i = 0; el && i < 5; el = el.parentElement, i++) {
+            const t = getComputedStyle(el).transform;
+            if (t && t !== 'none') { xform = `${el.tagName}.${String(el.className).slice(0, 24)}:${t.slice(0, 32)}`; break; }
+          }
           return {
             text: (b.textContent || '').trim().slice(0, 20),
             visible: visible(b),
             disabled: !!b.disabled,
+            offsetParentNull: b.offsetParent === null,
             rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+            ancestorTransform: xform,
             covered: top ? (top !== b && !b.contains(top)) : 'no-box/offscreen',
             coveredBy: top && top !== b && !b.contains(top) ? String(top.className || top.tagName).slice(0, 40) : null,
           };
         });
+      const panels = [...document.querySelectorAll('.el-picker-panel')];
       return {
         buttons: btns,
-        elPickerPanels: document.querySelectorAll('.el-picker-panel').length,
+        scroll: [Math.round(scrollX), Math.round(scrollY)],
+        viewport: [innerWidth, innerHeight],
+        elPickerPanels: panels.length,
+        elPickerPanelsVisible: panels.filter((p) => {
+          const s = getComputedStyle(p);
+          return s.display !== 'none' && s.visibility !== 'hidden' && p.getBoundingClientRect().width > 0;
+        }).length,
         qMenus: document.querySelectorAll('.q-menu').length,
       };
     });
