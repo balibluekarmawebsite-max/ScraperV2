@@ -161,18 +161,76 @@ async function tryClickSearch(page) {
   for (let pass = 0; ; pass++) {
     if (pass > 0) await page.keyboard.press('Escape').catch(() => {}); // clear a stray overlay
     for (const make of candidates) {
+      let loc;
       try {
-        const loc = make().first();
-        if ((await loc.count()) > 0 && (await loc.isVisible())) {
-          await loc.scrollIntoViewIfNeeded().catch(() => {});
-          await loc.click({ timeout: 3000 });
-          return true;
-        }
+        loc = make().first();
+        if ((await loc.count()) === 0 || !(await loc.isVisible())) continue;
+      } catch (_) { continue; }
+      // 1) Normal click — respects actionability, so it will NOT fire through a
+      //    modal/popup sitting on top of SEARCH (it throws instead). That is the
+      //    failure we saw on cold-expanded hotels (bkubud/bkvillage): the month
+      //    picker's el-picker-panel or the segment q-menu was still settling over
+      //    the button, so the click was refused and we reported "not found".
+      try {
+        await loc.scrollIntoViewIfNeeded().catch(() => {});
+        await loc.click({ timeout: 2000 });
+        return true;
+      } catch (_) { /* probably covered by a leftover overlay — fall through */ }
+      // 2) The button IS there but something is over it: dispatch the click event
+      //    straight to the element. This bypasses hit-testing, so a leftover
+      //    el-picker-panel / q-menu can't swallow it. Safe here because we target
+      //    the SEARCH button specifically, and SEARCH is always meant to be live
+      //    once filters are set (Section C proves the same button clicks fine).
+      try {
+        await loc.dispatchEvent('click');
+        return true;
       } catch (_) { /* try next strategy */ }
     }
-    if (Date.now() >= deadline) return false;
+    if (Date.now() >= deadline) {
+      await logSearchDiag(page).catch(() => {}); // say WHY, so a miss isn't a mystery
+      return false;
+    }
     await page.waitForTimeout(500);
   }
+}
+
+// Runs ONLY when SEARCH couldn't be clicked within the deadline. Prints what the
+// page actually had — each SEARCH-ish button's box, whether it's visible/disabled,
+// whether another element covers its centre (and which), and how many Element-UI
+// picker panels / Quasar menus are still open — so a failure points straight at the
+// cause instead of just saying "not found".
+async function logSearchDiag(page) {
+  try {
+    const info = await page.evaluate(() => {
+      const visible = (el) => {
+        const r = el.getBoundingClientRect();
+        const s = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+      };
+      const btns = [...document.querySelectorAll('button')]
+        .filter((b) => /search/i.test(b.textContent || ''))
+        .slice(0, 4)
+        .map((b) => {
+          const r = b.getBoundingClientRect();
+          const hasBox = r.width > 0 && r.height > 0;
+          const top = hasBox ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+          return {
+            text: (b.textContent || '').trim().slice(0, 20),
+            visible: visible(b),
+            disabled: !!b.disabled,
+            rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+            covered: top ? (top !== b && !b.contains(top)) : 'no-box/offscreen',
+            coveredBy: top && top !== b && !b.contains(top) ? String(top.className || top.tagName).slice(0, 40) : null,
+          };
+        });
+      return {
+        buttons: btns,
+        elPickerPanels: document.querySelectorAll('.el-picker-panel').length,
+        qMenus: document.querySelectorAll('.q-menu').length,
+      };
+    });
+    console.log('  🔎 SEARCH diagnostic:', JSON.stringify(info));
+  } catch (_) { /* diagnostics are best-effort */ }
 }
 
 // Is the VHP login form showing? (password field is the reliable signal)
