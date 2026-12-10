@@ -1,7 +1,8 @@
-# Daily morning pull — scheduling
+# Scheduling — daily (6am) & weekly (Friday) pulls
 
-This makes the dashboard's daily feeds run **by themselves** every morning on the
-always-on PC, with no manual command.
+This makes the dashboard's feeds run **by themselves** on the always-on PC, with no
+manual command: the **daily** feeds every morning at 06:00, and the **weekly** Section C
+feed every Friday (see the last section).
 
 ## What runs
 
@@ -126,3 +127,36 @@ schtasks /delete /tn "ScraperV2 Daily Pull" /f
 
 The first forces a run now; the second shows the schedule and **Last Run Result**
 (`0x0` = success); the third removes the task.
+
+## Weekly pull — Section C (Fridays)
+
+Section C (the **reservation-by-creation-date** market-segment report, one full
+**Friday→Thursday** week) is **not** a daily feed — it runs once a week, on Friday, via a
+second scheduled task that mirrors the daily one:
+
+- `run-weekly.bat` (scheduled **Fridays at 07:00**) does `git pull`, then
+  `node src/weekly.js` — which runs every report tagged `cadence: 'weekly'` in
+  `config/reports.js` (currently just `reservation-weekly` → `/api/import` section C),
+  for all three hotels, uploading each. It logs to `logs\weekly-YYYYMMDD-HHMMSS.log` and
+  exits non-zero if any feed failed.
+- The window is always the **last complete Fri→Thu week**, and that week's Thursday is the
+  `week_ending` the upload is labeled with — so it can never be mislabeled. Section C is a
+  *full replace* of that week's rows, so re-running is safe and idempotent.
+- **07:00** keeps it clear of the 06:00 daily pull (which finishes in a few minutes), so
+  the two never drive the Chrome windows at the same time.
+
+Create the task (normal PowerShell, no admin):
+
+```bat
+schtasks /create /tn "ScraperV2 Weekly Pull" /tr "C:\Users\USER\ScraperV2\run-weekly.bat" /sc weekly /d FRI /st 07:00 /f
+```
+
+Test it by hand once (pulls the current week now; safe to re-run):
+
+```bat
+.\run-weekly.bat
+```
+
+Then open the newest `logs\weekly-*.log` — you want three `uploaded` lines and
+`done rc=0`. The handy commands are the same as the daily task, with the name
+`"ScraperV2 Weekly Pull"` (`schtasks /run`, `/query ... /v /fo list`, `/delete`).
