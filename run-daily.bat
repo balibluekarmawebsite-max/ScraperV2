@@ -15,9 +15,13 @@ set "LOG=logs\daily-%TS%.log"
 echo [ScraperV2] daily run %TS% > "%LOG%"
 
 REM 1) Pick up the latest pushed code (best-effort; a failed pull never stops the run).
-REM    To freeze on the current code, comment out the next two lines.
+REM    To freeze on the current code, comment out the `git ... pull` line below.
+REM    GIT_TERMINAL_PROMPT=0 + credential.interactive=false: NEVER pop a credential
+REM    prompt — an unattended scheduled run has no one to answer it, so git must fail
+REM    fast instead of hanging the whole pull forever.
+set GIT_TERMINAL_PROMPT=0
 echo --- git pull --- >> "%LOG%"
-git pull >> "%LOG%" 2>&1
+git -c credential.interactive=false pull >> "%LOG%" 2>&1
 
 REM 2) Run every daily feed and upload it. A new feed joins automatically once it
 REM    carries cadence:'daily' in config\reports.js - nothing to edit in this file.

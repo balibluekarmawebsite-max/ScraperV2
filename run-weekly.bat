@@ -16,8 +16,12 @@ set "LOG=logs\weekly-%TS%.log"
 echo [ScraperV2] weekly run %TS% > "%LOG%"
 
 REM 1) Pick up the latest pushed code (best-effort; a failed pull never stops the run).
+REM    GIT_TERMINAL_PROMPT=0 + credential.interactive=false: NEVER pop a credential
+REM    prompt — an unattended scheduled run has no one to answer it, so git must fail
+REM    fast (we carry on with the current code) instead of hanging the pull forever.
+set GIT_TERMINAL_PROMPT=0
 echo --- git pull --- >> "%LOG%"
-git pull >> "%LOG%" 2>&1
+git -c credential.interactive=false pull >> "%LOG%" 2>&1
 
 REM 2) Run every weekly feed and upload it. A new feed joins automatically once it
 REM    carries cadence:'weekly' in config\reports.js - nothing to edit in this file.
