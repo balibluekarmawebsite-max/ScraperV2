@@ -129,14 +129,18 @@ module.exports = {
     // keys the data to yesterday (WITA), same as cancellation.
   },
 
-  // DEPARTURE daily feed -> POST /api/daily/departure {property, departures[]}. Two CSV
-  // pulls on the Telephone-Operator page (Expected Departure for today+tomorrow, Departed
-  // for yesterday); all the math is in src/reports/departureDaily.js + dailyJson.js.
+  // DEPARTURE daily feed -> POST /api/daily/departure {property, departures[]}. Two JSON
+  // pulls on the Telephone-Operator page's telop1List API (Expected Departure, To Date =
+  // tomorrow for today+tomorrow; Departed, yesterday..today for yesterday); all the math is
+  // in src/reports/departureDaily.js + dailyJson.js.
   //
-  // NO cadence:'daily' yet — it joins the 6 AM pull only after a live test confirms the
-  // Display view switches, the To Date sets, and the departure counts look right.
+  // cadence:'daily' = part of the 6 AM morning pull (src/daily.js / run-daily.bat); this flag
+  // alone enrolls it. Live-tested 2026-12-10 on all three hotels: the Display view switches
+  // and the To Date sets (both located by external heading), the row-date gate rejects the
+  // wider in-house snapshot, and BKDS/BKDU/BKV all accepted the upload.
   'departure-daily': {
     name: 'Departure (daily feed)',
+    cadence: 'daily',
     jsonFeed: departureDaily,
   },
 };
