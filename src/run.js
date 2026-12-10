@@ -184,19 +184,28 @@ async function tryClickSearch(page) {
       } catch (_) { /* covered / animating — fall through to the dispatch fallback */ }
     }
 
-    // (b) Button present but not clickable (off-screen OR covered by a leftover
-    //     el-picker-panel / q-menu): fire its click handler directly.
-    //     dispatchEvent skips ALL actionability checks — visibility, position,
-    //     occlusion, stability — so an off-screen-but-live SEARCH still runs.
-    //     This is exactly what the user does by hand (a manual click captures),
-    //     just reached programmatically. The caller's capture/table wait then
-    //     decides success, so a no-op dispatch simply falls through to "no data".
+    // (b) Button present but NOT normally clickable — off-screen (the cold-hotel
+    //     case the diagnostic caught) or covered by a leftover el-picker-panel /
+    //     q-menu. Escalate in order of fidelity:
     try {
       const btn = searchBtn();
       if ((await btn.count()) > 0) {
         await btn.scrollIntoViewIfNeeded().catch(() => {});
+        // (b1) If scrolling brought it on-screen, click for REAL — a trusted
+        //      event, honoured even by a handler that checks event.isTrusted.
+        try {
+          if (await btn.isVisible()) {
+            await btn.click({ timeout: 2000 });
+            return true;
+          }
+        } catch (_) { /* still not reachable — fall through to the direct dispatch */ }
+        // (b2) Last resort: dispatch the click straight to the element. Skips
+        //      every actionability check (visibility, position, occlusion), so an
+        //      off-screen-but-live SEARCH still fires its handler — the same
+        //      effect as the user's manual click, reached programmatically. The
+        //      caller's capture/table wait then decides success.
         await btn.dispatchEvent('click');
-        console.log('  (search) button not actionable (off-screen/covered) — dispatched click directly');
+        console.log('  (search) button off-screen/covered — dispatched click directly');
         return true;
       }
     } catch (_) { /* keep trying within the deadline */ }
