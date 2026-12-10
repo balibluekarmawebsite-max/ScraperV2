@@ -36,11 +36,24 @@ that for you — and, crucially, recovers them on its own after a restart (that'
 missing before: nothing kept the sessions alive or re-opened them, so a reboot left all
 three logged out by morning).
 
-Set it to start automatically at every Windows logon:
+Set it to start automatically at every Windows logon by dropping a shortcut to
+`startup.bat` into your **Startup folder** (no Administrator rights needed). In
+**PowerShell**:
 
-```bat
-schtasks /create /tn "ScraperV2 Keepalive" /tr "C:\Users\USER\ScraperV2\startup.bat" /sc onlogon /f
+```powershell
+$W = New-Object -ComObject WScript.Shell
+$lnk = $W.CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\ScraperV2 Keepalive.lnk")
+$lnk.TargetPath = "C:\Users\USER\ScraperV2\startup.bat"
+$lnk.WorkingDirectory = "C:\Users\USER\ScraperV2"
+$lnk.WindowStyle = 7
+$lnk.Save()
 ```
+
+(We use the Startup folder rather than a Task Scheduler "at logon" task because
+`schtasks /sc onlogon` is **denied without Administrator rights** — `ERROR: Access is
+denied.` — whereas the Startup folder needs none and runs in your normal logged-in
+session, which is exactly what keep-alive needs to reach the Chrome windows. To remove
+it later, delete that `.lnk` from the Startup folder, or run `shell:startup` to open it.)
 
 `startup.bat` launches `node src/keepalive.js --heal` in a minimized window. It:
 
