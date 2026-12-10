@@ -455,12 +455,40 @@ async function runJsonFeedHotel(hotel, report) {
       }
       else await page.waitForTimeout(2500);
 
+      // Row-window json pull (departure): the page fires the data call (telop1List) several
+      // times — a wider "in-house" snapshot on load, then a scoped set once the view switch
+      // and date are applied. Arm the capture BEFORE filters so no scoped call is missed,
+      // and gate each response by its LATEST row date: accept only one whose newest
+      // departure is within the view's upper bound (<= today+toDays), so the stale wider
+      // snapshot is rejected rather than miscounted. The handler keeps the last in-bound
+      // response, so a settle after SEARCH lets the final (To-Date) response win.
+      let rwHandler = null;
+      const rw = (sp.mode === 'json' && sp.rowWindow)
+        ? (() => { const b = new Date(); b.setDate(b.getDate() + sp.rowWindow.toDays); return { boundIso: isoDate(b), chosen: null, sawWide: false, sawEmpty: false }; })()
+        : null;
+      if (rw) {
+        rwHandler = async (resp) => {
+          try {
+            if (!resp.url().includes(sp.captureUrl)) return;
+            const j = JSON.parse(await resp.text());
+            const rows = getPath(j, sp.rowsPath) || [];
+            if (!rows.length) { rw.sawEmpty = true; return; }
+            let maxIso = '';
+            for (const r of rows) { const d = String(r[sp.rowWindow.dateKey] || '').slice(0, 10); if (d > maxIso) maxIso = d; }
+            if (maxIso && maxIso <= rw.boundIso) rw.chosen = j;  // scoped to the view's window
+            else rw.sawWide = true;                              // wider/stale snapshot -> ignore
+          } catch (_) { /* body not ready / not json */ }
+        };
+        context.on('response', rwHandler);
+      }
+
       // Filters first; periodOk tells us whether the window was positively verified.
       let periodOk = null;
       try { periodOk = (await applyFilters(page, sp.filters)).periodOk; }
       catch (e) { periodOk = false; console.log('  ⚠️  filter error:', e.message); }
 
       const bail = (reason) => {
+        if (rwHandler) { context.off('response', rwHandler); rwHandler = null; }
         if (sp.optional) { console.log(`  ⚠️  ${sp.key}: ${reason} — skipping (best-effort)`); sub[sp.key] = { rows: [], skipped: reason }; return 'skip'; }
         console.log(`  ⛔ ${sp.key}: ${reason} — aborting feed`); return 'abort';
       };
@@ -472,7 +500,33 @@ async function runJsonFeedHotel(hotel, report) {
         return { ok: false, reason: `period-unverified:${sp.key}` };
       }
 
-      if (sp.mode === 'json') {
+      if (rw) {
+        // Capture already running (armed before filters). Nudge a fresh scoped call via
+        // SEARCH, wait for the first in-bound response, then settle so a later (To-Date)
+        // response can override it — the last in-bound response reflects the final filters.
+        const clicked = await tryClickSearch(page);
+        console.log(clicked ? '  → clicked SEARCH, waiting for scoped data...' : '  → no SEARCH button (auto-load), waiting for scoped data...');
+        for (let i = 0; i < 50 && !rw.chosen; i++) await page.waitForTimeout(500); // up to ~25s
+        await page.waitForTimeout(2500); // let a later (final-filter) response win
+        if (rwHandler) { context.off('response', rwHandler); rwHandler = null; }
+
+        if (!rw.chosen) {
+          if (sp.emptyOk && rw.sawEmpty) {
+            console.log(`  ✅ ${sp.key}: scoped query returned 0 rows -> empty day (0)`);
+            sub[sp.key] = { rows: [], empty: true };
+            continue;
+          }
+          const act = bail(rw.sawWide
+            ? 'only a wider/stale snapshot seen — the view/date filter did not scope the data call'
+            : 'no data captured');
+          if (act === 'skip') continue;
+          await browser.close().catch(() => {});
+          return { ok: false, reason: `capture:${sp.key}` };
+        }
+        const rows = getPath(rw.chosen, sp.rowsPath) || [];
+        console.log(`  ✅ ${sp.key}: captured ${rows.length} row(s), latest ${sp.rowWindow.dateKey} <= ${rw.boundIso}`);
+        sub[sp.key] = { rows, json: rw.chosen };
+      } else if (sp.mode === 'json') {
         const want = sp.filters && sp.filters.period ? resolveRange(sp.filters.period, new Date()) : null;
         let latest = null;
         const handler = async (resp) => {

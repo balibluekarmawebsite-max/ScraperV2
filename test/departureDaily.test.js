@@ -9,8 +9,8 @@ const today = new Date(2026, 11, 9);
 const Y = '2026-12-08';
 const T = '2026-12-09';
 const M = '2026-12-10';
-const D = dep.DEP_COLS.departureKey; // 'Depature'
-const R = dep.DEP_COLS.roomKey;      // 'Room Number'
+const D = dep.DEP_COLS.departureKey; // 'abreise' (telop1List departure-date field, ISO)
+const R = dep.DEP_COLS.roomKey;      // 'zinr'    (telop1List room field)
 const row = (date, rm) => ({ [D]: date, [R]: rm });
 
 console.log('Running departure build() tests...');
