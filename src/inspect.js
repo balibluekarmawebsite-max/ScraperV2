@@ -10,6 +10,10 @@
 //   node src/inspect.js reservation bkseminyak --status="In House Guest"
 //                                                 -> set the Reservation Status dropdown
 //                                                    first, to see that view's data call
+//   node src/inspect.js departure bkseminyak --display="Expected Departure" --to-date
+//                                                 -> switch the Telephone-Operator view +
+//                                                    set To Date = tomorrow, to see whether
+//                                                    telop1List re-fires with departures
 //   node src/inspect.js <full-https-url> [hotel]
 //
 // READ-ONLY: it opens the page with VHP's DEFAULT filters, clicks SEARCH to trigger
@@ -23,7 +27,7 @@ const hotels = require('../config/hotels');
 const reports = require('../config/reports');
 const { connect, cdpAlive, spawnDetached } = require('./lib/browser');
 const { waitForEnter } = require('./lib/prompt');
-const { applyFilters, setDropdown, ensureFilterPanelOpen } = require('./lib/filters');
+const { applyFilters, setDropdown, setSingleDate, ensureFilterPanelOpen } = require('./lib/filters');
 const { clickExportCsv } = require('./lib/export');
 
 const POS = process.argv.slice(2).filter((a) => !a.startsWith('--'));
@@ -50,6 +54,13 @@ const DO_CONTROLS = FLAGS.includes('--controls');
 // the raw --status=VALUE arg (not the space-splitting positional list).
 const STATUS_ARG = process.argv.slice(2).find((a) => a.startsWith('--status='));
 const STATUS = STATUS_ARG ? STATUS_ARG.slice('--status='.length) : null;
+// --display="Expected Departure": set the telephone-operator Display view switch before
+// capture, so we learn whether switching the view RE-FIRES the data call (telop1List)
+// with a filtered set — the JSON-vs-CSV question for the departure feed. May have spaces.
+const DISPLAY_ARG = process.argv.slice(2).find((a) => a.startsWith('--display='));
+const DISPLAY = DISPLAY_ARG ? DISPLAY_ARG.slice('--display='.length) : null;
+// --to-date: set the single "To Date" picker to TOMORROW (the Expected-Departure anchor).
+const DO_TODATE = FLAGS.includes('--to-date');
 
 // Pages we haven't wired yet, by short name (so you don't have to paste the URL).
 const SHORTCUTS = {
@@ -223,6 +234,23 @@ const MAX_EVENTS = 80;
     const ok = await setDropdown(page, label, STATUS);
     console.log(`  → dropdown set: ${ok}`);
     await page.waitForTimeout(800);
+  }
+
+  // --display / --to-date: configure the telephone-operator departure view before capture.
+  // The point is to watch whether the view switch + To Date make telop1List re-fire with a
+  // filtered departures set (JSON we can ride) or leave the in-house snapshot unchanged.
+  if (DISPLAY) {
+    console.log(`  ⬇  setting dropdown "Display" = ${JSON.stringify(DISPLAY)} ...`);
+    const ok = await setDropdown(page, 'Display', DISPLAY);
+    console.log(`  → Display set: ${ok}`);
+    await page.waitForTimeout(1800);
+  }
+  if (DO_TODATE) {
+    const t = new Date(); t.setDate(t.getDate() + 1); // tomorrow (local)
+    console.log(`  🗓  setting "To Date" = tomorrow (${t.toLocaleDateString()}) ...`);
+    const ok = await setSingleDate(page, 'To Date', t);
+    console.log(`  → To Date set: ${ok}`);
+    await page.waitForTimeout(1800);
   }
 
   // Click SEARCH to fire the data call (best-effort — some pages auto-load).

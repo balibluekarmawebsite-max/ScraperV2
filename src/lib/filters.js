@@ -607,6 +607,10 @@ async function setSingleDate(page, label, date) {
   if (!(await field.count())) {
     field = page.locator(`label.q-field:has-text(${JSON.stringify(label)})`).first();
   }
+  if (!(await field.count())) {
+    // telephone-operator "To Date": label is an external heading above the field.
+    field = byExternalLabel(page, label, 'q-field');
+  }
   if (!(await field.count())) { console.log(`    (to-date) ${JSON.stringify(label)} field NOT FOUND`); return false; }
 
   const matches = (str) => {
@@ -685,6 +689,22 @@ async function dropdownValue(field) {
   return ((await field.textContent().catch(() => '')) || '').replace(/\s+/g, ' ').trim();
 }
 
+// Locate a Quasar control by an EXTERNAL label — a heading leaf whose text IS `label`,
+// sitting ABOVE the control rather than inside it. VHP's operational pages (the
+// telephone-operator Display switch and its To Date picker) render the label this way,
+// with no label inside the q-field and no data-cy, so the in-field locators miss them.
+// Mirrors the Python vhp._dropdown_field step 2: find the leaf whose normalized text
+// equals the label, then the first following element of class `cls` ('q-select' or
+// 'q-field'). Returns a locator (which may resolve to 0 elements).
+function byExternalLabel(page, label, cls) {
+  const up = JSON.stringify(String(label).toUpperCase()); // double-quoted XPath literal
+  const LO = 'abcdefghijklmnopqrstuvwxyz';
+  const UP = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const leaf = `//*[not(*) and translate(normalize-space(.),'${LO}','${UP}')=${up}]`;
+  const xp = `(${leaf}/following::*[contains(concat(' ',normalize-space(@class),' '),' ${cls} ')])[1]`;
+  return page.locator(`xpath=${xp}`).first();
+}
+
 async function setDropdown(page, label, value) {
   await ensureFilterPanelOpen(page);
   const want = norm(value);
@@ -714,6 +734,12 @@ async function setDropdown(page, label, value) {
       const byText = page.locator(`label.q-field:has-text(${JSON.stringify(label)}), .q-select:has-text(${JSON.stringify(label)})`).first();
       if (await byText.count()) field = byText;
     }
+  }
+  if (!field || !(await field.count())) {
+    // VHP operational pages (telephone-operator "Display"): the label is an external
+    // heading above the q-select, so the in-field locators above miss it.
+    const ext = byExternalLabel(page, label, 'q-select');
+    if (await ext.count()) { field = ext; console.log(`    (dropdown) ${JSON.stringify(label)} found by external heading`); }
   }
   if (!field || !(await field.count())) {
     console.log(`    (dropdown) ${JSON.stringify(label)} field NOT FOUND`);
