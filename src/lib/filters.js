@@ -206,32 +206,55 @@ async function segmentValue(page) {
   return '';
 }
 
+async function readMenuLabels(page) {
+  const items = page.locator('.q-menu .q-item');
+  const n = await items.count();
+  if (n === 0) return null;
+  const labels = [];
+  for (let k = 0; k < n; k++) {
+    const lab = await items.nth(k).locator('.q-item__label').first().textContent().catch(() => '');
+    if (lab) labels.push(lab.trim());
+  }
+  return labels;
+}
+
+// Open the Segment Code multi-select. ROOT CAUSE OF THE 403-vs-368 OCCUPANCY BUG: VHP's
+// Quasar multi-select only LATCHES selection changes into the reactive model it serialises
+// at SEARCH when the inner [role='combobox'] holds REAL FOCUS. Opening with a force-click on
+// the wrapper label (the old behaviour) popped the menu but never focused the combobox, so
+// each untick stayed transient UI state — the field briefly showed the net list but SEARCH
+// still queried ALL segments. The reference Python scraper (vhp.py _open_segment_menu
+// ~3035-3046) focuses the combobox and opens it with a TRUSTED keystroke; mirror that here,
+// falling back to a real click, then a forced click (old behaviour) only as a last resort.
 async function openSegmentMenu(page) {
   const field = page.locator(`[data-cy='${SEGMENT_CY}']`).first();
   if ((await field.count()) === 0) return [];
-  // Click the enclosing clickable control; the native div is often "not visible".
-  const clickable = page
+  const combo = page.locator(`[data-cy='${SEGMENT_CY}'] [role='combobox']`).first();
+  const wrapper = page
     .locator(`label.q-field:has([data-cy='${SEGMENT_CY}']), .q-select:has([data-cy='${SEGMENT_CY}'])`)
     .first();
-  const target = (await clickable.count()) > 0 ? clickable : field;
-  for (let i = 0; i < 3; i++) {
-    await target.click({ force: true }).catch(() => {});
-    await page.waitForTimeout(500);
-    const items = page.locator('.q-menu .q-item');
-    if ((await items.count()) > 0) {
-      const labels = [];
-      const n = await items.count();
-      for (let k = 0; k < n; k++) {
-        const lab = await items
-          .nth(k)
-          .locator('.q-item__label')
-          .first()
-          .textContent()
-          .catch(() => '');
-        if (lab) labels.push(lab.trim());
-      }
-      return labels;
+  const haveCombo = (await combo.count()) > 0;
+
+  const attempts = [];
+  if (haveCombo) {
+    // Focus the combobox, then open with a real keystroke — this is what latches the model.
+    for (const key of ['ArrowDown', 'Enter', ' ']) {
+      attempts.push(async () => {
+        await combo.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+        await combo.focus();
+        await page.waitForTimeout(200);
+        await page.keyboard.press(key === ' ' ? 'Space' : key);
+      });
     }
+  }
+  attempts.push(async () => { await (haveCombo ? combo : wrapper).click({ timeout: 2000 }); }); // trusted click (also focuses)
+  attempts.push(async () => { await (haveCombo ? combo : wrapper).click({ force: true }); });     // last resort (old behaviour)
+
+  for (const open of attempts) {
+    try { await open(); } catch (_) { /* try the next strategy */ }
+    await page.waitForTimeout(1400); // Python waits ~1.4s for the menu to render (we used 500ms)
+    const labels = await readMenuLabels(page);
+    if (labels) return labels;
   }
   return [];
 }
@@ -329,14 +352,22 @@ async function segmentUntick(page, excludeLabels) {
     console.log(`    (config) Segment Code: ${JSON.stringify(lbl)} checkbox ${before} -> ${after}`);
   }
 
-  // Close the dropdown fully so it can't bleed into SEARCH.
+  // Commit + close. The combobox we opened + focused must BLUR for QSelect to fire its
+  // popup-hide — that is the event that latches the selection into VHP's reactive model.
+  // Escape first (it goes to the focused combobox), then an explicit blur, then read the
+  // field back and decide whether the untick actually HELD (net) or reverted (gross/all).
+  const combo = page.locator(`[data-cy='${SEGMENT_CY}'] [role='combobox']`).first();
   for (let i = 0; i < 3; i++) {
     await page.keyboard.press('Escape').catch(() => {});
     await page.waitForTimeout(300);
     if ((await page.locator('.q-menu:visible').count()) === 0) break;
   }
-  console.log(`    (config) Segment Code now shows: ${(await segmentValue(page)).slice(0, 80) || '(blank)'}`);
-  return true;
+  await combo.evaluate((el) => el.blur()).catch(() => {});
+  await page.waitForTimeout(300);
+  const finalVal = ((await segmentValue(page)) || '').trim();
+  const net = !!finalVal && !/^all\b/i.test(finalVal) && !tokens.some((t) => norm(finalVal).includes(t));
+  console.log(`    (config) Segment Code committed as: ${finalVal.slice(0, 100) || '(blank)'} -> ${net ? 'NET' : 'STILL GROSS/ALL'}`);
+  return net;
 }
 
 function escapeRe(s) {
@@ -347,7 +378,7 @@ function escapeRe(s) {
 // orchestrator: apply a whole `filters` spec, return the month tag (or null)
 // ---------------------------------------------------------------------------
 async function applyFilters(page, filters) {
-  if (!filters) return { monthTag: null, periodOk: null };
+  if (!filters) return { monthTag: null, periodOk: null, segmentNet: null };
   console.log('  ⚙️  applying report filters...');
   console.log(`    (panel) ${await ensureFilterPanelOpen(page)}`);
 
@@ -409,11 +440,17 @@ async function applyFilters(page, filters) {
     await setCheckbox(page, label, want);
   }
 
+  let segmentNet = null; // null = report has no segment filter; true/false = untick held / didn't
   if (filters.segmentUntick && filters.segmentUntick.length) {
-    await segmentUntick(page, filters.segmentUntick);
+    segmentNet = await segmentUntick(page, filters.segmentUntick);
+    if (!segmentNet) {
+      // The commit sometimes needs a second pass (re-focus the combobox, re-untick, re-blur).
+      console.log('    (config) Segment Code untick did not latch — retrying once...');
+      segmentNet = await segmentUntick(page, filters.segmentUntick);
+    }
   }
 
-  return { monthTag: tag, periodOk };
+  return { monthTag: tag, periodOk, segmentNet };
 }
 
 // ---------------------------------------------------------------------------
@@ -820,6 +857,6 @@ async function setDropdown(page, label, value) {
 }
 
 module.exports = {
-  applyFilters, monthTarget, monthTag, ensureFilterPanelOpen,
+  applyFilters, segmentUntick, monthTarget, monthTag, ensureFilterPanelOpen,
   setDateMode, setDateRange, setDropdown, setSingleDate,
 };

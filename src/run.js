@@ -19,7 +19,7 @@ const hotels = require('../config/hotels');
 const reports = require('../config/reports');
 const { connect, spawnDetached, cdpAlive, OUTPUT_DIR } = require('./lib/browser');
 const { waitForEnter } = require('./lib/prompt');
-const { applyFilters, monthTarget } = require('./lib/filters');
+const { applyFilters, segmentUntick, monthTarget } = require('./lib/filters');
 const { acquireRunLock, touchRunLock, releaseRunLock } = require('./lib/lock');
 const { attemptAutoLogin } = require('./lib/autologin');
 const { uploadReportCsv, uploadDailyCsv, uploadDailyJson, loadConfig, weekEnding } = require('./lib/uploader');
@@ -388,6 +388,7 @@ async function runHotel(hotel, report) {
   let prepareMeta = {};
   let filterTag = null;
   let periodOk = null;     // month-picker set+verify result (null = unknown / not tried)
+  let segmentNet = null;   // segment-untick result (null = no segment filter, true = NET committed, false = stayed GROSS/ALL)
   // The month this report's window MUST start at (e.g. January for calendar_year),
   // or null if the report has no month filter.
   const periodTarget = (report.filters && report.filters.monthPicker)
@@ -502,7 +503,7 @@ async function runHotel(hotel, report) {
         const rows = labels.map((el) => ({ value: firstNum(el), visible: isVisible(el) }));
         let segText = '';
         const seg = document.querySelector("[data-cy='dropdown-segment-code']");
-        if (seg) segText = (seg.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 140);
+        if (seg) segText = (seg.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 400);
         return { rows, segText };
       });
     } catch (_) { return { rows: [], segText: '' }; }
@@ -551,6 +552,27 @@ async function runHotel(hotel, report) {
       console.log('  ⚠️  saved numbers do NOT match the on-screen grid — the correct filtered');
       console.log('      response never arrived as /vhpFOR/annualFcast. Please paste this log.');
     }
+
+    // NET-ONLY GATE. Some reports (the yearly-forecast feeds) MUST exclude COMPLIMENT /
+    // HOUSE USE — the dashboard needs NET occupancy (368/65.95), never GROSS (403/72.22).
+    // If the Segment Code untick never committed, VHP returns GROSS; refuse to save it so
+    // the main flow can re-apply the filter and retry rather than upload a wrong number.
+    // Two independent signals: (1) segmentNet===false — applyFilters read the committed
+    // field and it is still ALL / still lists an excluded segment; (2) the on-screen
+    // Segment Code field itself still shows "All" or an excluded token.
+    const needNet = !!(report.filters && report.filters.segmentUntick && report.filters.segmentUntick.length);
+    if (needNet) {
+      const excl = report.filters.segmentUntick.map((s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ''));
+      const segNorm = (diag.segText || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+      const fieldGross = /^all\b/i.test((diag.segText || '').trim()) || excl.some((t) => t && segNorm.includes(t));
+      if (segmentNet === false || fieldGross) {
+        console.log(`  ⛔ (pick) Segment Code untick did NOT commit (segmentNet=${segmentNet}, fieldGross=${fieldGross}); field="${diag.segText}".`);
+        console.log('      Refusing to save GROSS numbers — the main flow will re-apply the untick and retry.');
+        return null;
+      }
+      console.log('  ✅ (pick) NET confirmed — COMPLIMENT / HOUSE USE are excluded from the committed Segment Code filter.');
+    }
+
     return chosen.text;
   };
 
@@ -637,6 +659,7 @@ async function runHotel(hotel, report) {
       const res = await applyFilters(page, report.filters);
       filterTag = res.monthTag;
       periodOk = res.periodOk;
+      segmentNet = res.segmentNet;
     } catch (e) {
       periodOk = false; // filters threw -> treat the window as unverified; the data gate still checks it
       console.log('  ⚠️  filter error (the window will be checked against the data):', e.message);
@@ -683,10 +706,39 @@ async function runHotel(hotel, report) {
 
   // Trigger the report, then write the FINAL settled response (not an earlier,
   // not-yet-filtered one). finalizeCapture waits for the capture traffic to go quiet.
+  //
+  // NET-ONLY reports (the yearly-forecast feeds exclude COMPLIMENT / HOUSE USE) must never
+  // save GROSS numbers. pickBestHit returns null when the Segment Code untick didn't commit,
+  // so finalizeCapture saves nothing; we then re-apply the untick and SEARCH again. After a
+  // few tries we quarantine (rejected) rather than upload 403/72.22 instead of 368/65.95.
   if (!saved && !rejected) {
-    const clicked = await tryClickSearch(page);
-    console.log(clicked ? '  → clicked SEARCH, waiting for data to settle...' : '  → could not find SEARCH automatically.');
-    await finalizeCapture();
+    const needNet = !!(report.filters && report.filters.segmentUntick && report.filters.segmentUntick.length);
+    const maxTries = needNet ? 3 : 1;
+    for (let attempt = 1; attempt <= maxTries && !saved && !rejected; attempt++) {
+      if (attempt > 1) {
+        console.log(`  ↻ NET not confirmed — re-unticking Segment Code, then SEARCH again (attempt ${attempt}/${maxTries})...`);
+        // Surgical: re-run ONLY the segment untick (the one flaky step). Don't re-touch the
+        // month picker/checkboxes — those were already set+verified and re-setting a flaky
+        // month picker could needlessly flip periodOk.
+        try { segmentNet = await segmentUntick(page, report.filters.segmentUntick); }
+        catch (e) { console.log('  ⚠️  re-untick error:', e.message); }
+        hits.length = 0;            // drop the stale GROSS captures so finalizeCapture waits for the new SEARCH
+        await page.waitForTimeout(500);
+      }
+      const clicked = await tryClickSearch(page);
+      console.log(clicked ? '  → clicked SEARCH, waiting for data to settle...' : '  → could not find SEARCH automatically.');
+      await finalizeCapture();
+    }
+
+    // NET GATE: a net-only report that never produced net numbers must NOT be uploaded.
+    // Mirror the period gate — set rejected so no normal CSV is written and nothing uploads.
+    if (needNet && !saved && !rejected) {
+      rejected = true;
+      console.log('  ⛔ REJECTED: the Segment Code untick never committed — VHP kept returning GROSS numbers');
+      console.log('     (COMPLIMENT / HOUSE USE still included). Not saving a normal CSV, so it can never be');
+      console.log('     uploaded. Re-run when VHP is responsive, or set the Segment Code filter by hand.');
+    }
+
     // DIAG: save a picture of the scraper's OWN screen right after the pull, so we can see
     // whether the segment untick actually took effect for the scraper (368) or not (403).
     try {
@@ -716,7 +768,7 @@ async function runHotel(hotel, report) {
   // connection — the Chrome process stays up, still logged in, ready for next time.
   await browser.close().catch(() => {});
   if (saved) return { ok: true, file: savedFile };
-  if (rejected) { console.log('  ❌ wrong-period data was rejected (not saved for upload).'); return { ok: false, reason: 'period-unverified' }; }
+  if (rejected) { console.log('  ❌ data was rejected by a safety gate (wrong period or non-net) — not saved for upload.'); return { ok: false, reason: 'gate-rejected' }; }
   console.log('  ❌ no data captured.');
   return { ok: false, reason: 'no-data' };
 }
