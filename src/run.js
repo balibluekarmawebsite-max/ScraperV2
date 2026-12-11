@@ -288,6 +288,38 @@ async function searchButtonReady(page) {
   } catch (_) { return false; }
 }
 
+// When the saved session dies, VHP does NOT redirect to the login form — it pops an
+// in-app dialog ("Information — Your Session has been expired, please re-login — OK") ON TOP
+// of the report. ensureLoggedIn must treat THIS as "needs login" too; otherwise it sees
+// neither the login form nor the SEARCH button, times out as "logged in", and every filter /
+// SEARCH silently finds nothing (the blank-pull bug). Detect it by the dialog's text.
+async function sessionExpiredVisible(page) {
+  try {
+    const txt = await page.evaluate(() => ((document.body && document.body.innerText) || '')).catch(() => '');
+    return /session\s+has\s+been\s+expired|session\s+expired|please\s+re-?login/i.test(txt);
+  } catch (_) { return false; }
+}
+
+// Click OK/confirm on the "session expired" dialog so VHP lets us move to the login page.
+// Best-effort: we navigate to /login right after regardless.
+async function dismissExpiredDialog(page) {
+  for (const make of [
+    () => page.getByRole('button', { name: /^\s*ok\s*$/i }),
+    () => page.locator(".q-dialog button, .el-message-box__btns button, [role='dialog'] button")
+      .filter({ hasText: /ok|re-?login|login|oui|d'accord/i }),
+  ]) {
+    try {
+      const b = make().first();
+      if ((await b.count()) > 0 && (await b.isVisible().catch(() => false))) {
+        await b.click({ timeout: 2000 }).catch(() => {});
+        await page.waitForTimeout(600);
+        return true;
+      }
+    } catch (_) { /* try the next target */ }
+  }
+  return false;
+}
+
 // VHP re-authenticates from the saved session on load (a loginAuth3 call) which
 // takes a few seconds and briefly shows the /login route. So instead of judging
 // by the URL, we wait for either the login FORM or the report to appear. If the
@@ -295,14 +327,21 @@ async function searchButtonReady(page) {
 async function ensureLoggedIn(page, report, hotel) {
   await page.waitForTimeout(2000);
   let needLogin = false;
+  let wasExpiredDialog = false;
   for (let i = 0; i < 24; i++) { // up to ~12s
+    if (await sessionExpiredVisible(page)) { needLogin = true; wasExpiredDialog = true; break; }
     if (await loginFormVisible(page)) { needLogin = true; break; }
     if (await searchButtonReady(page)) { needLogin = false; break; }
     await page.waitForTimeout(500);
   }
   if (!needLogin) return true;
 
-  console.log(`  🔑 Session not active for ${hotel.code}.`);
+  console.log(wasExpiredDialog
+    ? `  🔑 Session EXPIRED for ${hotel.code} (VHP showed the "please re-login" popup).`
+    : `  🔑 Session not active for ${hotel.code}.`);
+
+  // If VHP popped the "session expired" dialog, dismiss it so the app lets us leave.
+  if (wasExpiredDialog) await dismissExpiredDialog(page).catch(() => {});
 
   // Make sure we're on the login page before auto-login reads the form.
   if (!(await loginFormVisible(page))) {
