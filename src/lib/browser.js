@@ -85,7 +85,11 @@ async function connect(hotel) {
   if (!(await cdpAlive(hotel.port))) {
     throw new Error(`no live window for ${hotel.code} on port ${hotel.port} — run \`node src/open.js\` first`);
   }
-  const browser = await chromium.connectOverCDP(cdpEndpoint(hotel.port));
+  // Global slow-mode: delay EVERY Playwright action (click, type, press) by this many ms, so
+  // VHP's slow Quasar controls have time to react to each step. Override with SCRAPER_SLOWMO;
+  // 0 disables it. A modest default keeps filter clicks from outrunning VHP's commits.
+  const slowMo = Math.max(0, Number(process.env.SCRAPER_SLOWMO) || 120);
+  const browser = await chromium.connectOverCDP(cdpEndpoint(hotel.port), { slowMo });
   const context = browser.contexts()[0] || (await browser.newContext());
   const page = context.pages()[0] || (await context.newPage());
   // Bring the attached tab to the FOREGROUND. Over CDP we attach to an existing

@@ -17,6 +17,13 @@ const MONTH_CY = 'field-month';            // Element-UI month field, shows "MM/
 const SEGMENT_CY = 'dropdown-segment-code'; // Quasar multi-select
 const DRAWER_TOGGLE = '.s-page-drawer__toggle';
 
+// Pacing between Segment Code interactions. VHP's Quasar multi-select commits selection
+// changes to its server-side query model ASYNCHRONOUSLY; clicking the next step too soon can
+// outrun that commit (the field shows net while SEARCH still queries the old set). So slow the
+// segment steps down. Override with SCRAPER_SEG_PACE (milliseconds) to go slower or faster.
+const SEG_PACE = Math.max(0, Number(process.env.SCRAPER_SEG_PACE) || 900);
+const segPause = (page, mult = 1) => page.waitForTimeout(Math.round(SEG_PACE * mult));
+
 // ---------------------------------------------------------------------------
 // period -> a concrete {month, year} target for the month picker
 // ---------------------------------------------------------------------------
@@ -322,7 +329,7 @@ async function segmentUntick(page, excludeLabels) {
     const all = await segmentItemByLabel(page, 'All');
     if (all) {
       await realClick(page, all);
-      await page.waitForTimeout(600);
+      await segPause(page, 1.3); // let VHP apply the reset before we start unticking
     }
   } else {
     console.log('    (config) Segment Code starts as ALL (no reset click needed)');
@@ -345,8 +352,9 @@ async function segmentUntick(page, excludeLabels) {
       continue;
     }
     const before = await itemChecked(item);
+    await segPause(page, 0.4);   // small settle BEFORE the click so the menu isn't mid-animation
     await realClick(page, item); // REAL click — force/synthetic clicks don't commit the selection
-    await page.waitForTimeout(400);
+    await segPause(page, 1);     // give VHP time to commit THIS de-select before the next one
     const item2 = await segmentItemByLabel(page, lbl);
     const after = item2 ? await itemChecked(item2) : null;
     console.log(`    (config) Segment Code: ${JSON.stringify(lbl)} checkbox ${before} -> ${after}`);
@@ -359,11 +367,11 @@ async function segmentUntick(page, excludeLabels) {
   const combo = page.locator(`[data-cy='${SEGMENT_CY}'] [role='combobox']`).first();
   for (let i = 0; i < 3; i++) {
     await page.keyboard.press('Escape').catch(() => {});
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(350);
     if ((await page.locator('.q-menu:visible').count()) === 0) break;
   }
   await combo.evaluate((el) => el.blur()).catch(() => {});
-  await page.waitForTimeout(300);
+  await segPause(page, 1); // let the popup-hide commit the selection into VHP's query model
   const finalVal = ((await segmentValue(page)) || '').trim();
   const net = !!finalVal && !/^all\b/i.test(finalVal) && !tokens.some((t) => norm(finalVal).includes(t));
   console.log(`    (config) Segment Code committed as: ${finalVal.slice(0, 100) || '(blank)'} -> ${net ? 'NET' : 'STILL GROSS/ALL'}`);

@@ -620,7 +620,15 @@ async function runHotel(hotel, report) {
         console.log('      Refusing to save GROSS numbers — the main flow will re-apply the untick and retry.');
         return null;
       }
-      console.log('  ✅ (pick) NET confirmed — COMPLIMENT / HOUSE USE are excluded from the committed Segment Code filter.');
+      // The settled grid IS the source of truth (the user confirmed the on-screen 368 is correct).
+      // If we couldn't capture a JSON response that matches it, do NOT save the mismatched (stale
+      // gross) one — refuse so the main flow retries / quarantines rather than upload 405 for 368.
+      if (dom != null && chosen.fp.decRooms !== dom) {
+        console.log(`  ⛔ (pick) captured ${chosen.fp.decRooms} but the settled grid shows ${dom} — the NET response`);
+        console.log('      was not captured in time. Refusing to save a value that disagrees with the screen.');
+        return null;
+      }
+      console.log('  ✅ (pick) NET confirmed — COMPLIMENT / HOUSE USE excluded AND the saved count matches the grid.');
     }
 
     return chosen.text;
@@ -688,6 +696,51 @@ async function runHotel(hotel, report) {
     if (best) {
       try { saveCapture(best); } catch (e) { console.log('  ⚠️  capture/parse/save error:', e.message); }
     }
+  };
+
+  // A one-line signature of the on-screen occupancy grid: the visible Dec "Room Occupied".
+  // Used to detect VHP's gross->net re-render after SEARCH (the value changes 405 -> 368).
+  const gridSig = async () => {
+    const d = await readGridDiag();
+    const vis = d.rows.find((r) => r.visible && r.value != null);
+    const any = d.rows.find((r) => r.value != null);
+    const v = vis ? vis.value : (any ? any.value : null);
+    return v == null ? null : v;
+  };
+
+  // After SEARCH, wait until the grid has CHANGED from its pre-search value (the filtered
+  // re-render landed) AND then stopped changing — so we read the NET numbers (368), not the
+  // stale GROSS ones (405) still on screen while VHP's filtered XHR is in flight. This is the
+  // fix for "the screen later shows 368 but the scraper saved 405": the scraper read too early.
+  // Ported from the reference Python scraper's wait_for_report_stable. baseline=null means
+  // "already changed"; on timeout it returns the latest value and lets the capture proceed.
+  const waitForGridStable = async (baseline, { timeout = 45000, minWait = 3500, settle = 3000 } = {}) => {
+    const start = Date.now();
+    let changed = baseline == null;
+    let lastSig = null, stableSince = null;
+    while (Date.now() - start < timeout) {
+      const sig = await gridSig();
+      if (sig == null) { // grid momentarily empty mid-re-render — don't hang on it
+        if (Date.now() - start >= minWait + 5000) return lastSig;
+        lastSig = null; stableSince = null;
+        await page.waitForTimeout(500);
+        continue;
+      }
+      if (!changed) {
+        if (sig !== baseline) { changed = true; }                 // filtered search visibly re-rendered
+        else if (Date.now() - start >= minWait) { changed = true; } // net == gross: nothing to wait for
+        else { lastSig = sig; await page.waitForTimeout(500); continue; }
+      }
+      if (sig === lastSig) {
+        if (stableSince == null) stableSince = Date.now();
+        if (Date.now() - start >= minWait && Date.now() - stableSince >= settle) return sig;
+      } else {
+        stableSince = null; // still changing -> reset the calm timer
+      }
+      lastSig = sig;
+      await page.waitForTimeout(500);
+    }
+    return lastSig;
   };
 
   await page.goto(report.url, { waitUntil: 'domcontentloaded' });
@@ -830,7 +883,7 @@ async function runHotel(hotel, report) {
   // few tries we quarantine (rejected) rather than upload 403/72.22 instead of 368/65.95.
   if (!saved && !rejected) {
     const needNet = !!(report.filters && report.filters.segmentUntick && report.filters.segmentUntick.length);
-    const maxTries = needNet ? 3 : 1;
+    const maxTries = needNet ? 2 : 1;
     for (let attempt = 1; attempt <= maxTries && !saved && !rejected; attempt++) {
       if (attempt > 1) {
         console.log(`  ↻ NET not confirmed — re-unticking Segment Code, then SEARCH again (attempt ${attempt}/${maxTries})...`);
@@ -839,21 +892,30 @@ async function runHotel(hotel, report) {
         // month picker could needlessly flip periodOk.
         try { segmentNet = await segmentUntick(page, report.filters.segmentUntick); }
         catch (e) { console.log('  ⚠️  re-untick error:', e.message); }
-        hits.length = 0;            // drop the stale GROSS captures so finalizeCapture waits for the new SEARCH
         await page.waitForTimeout(500);
       }
+      // Snapshot the (stale / gross) grid value BEFORE SEARCH, then drop every response captured
+      // during filter setup — so we settle on SEARCH's FRESH render. After SEARCH, VHP shows the
+      // previous (gross) numbers for a beat before its filtered XHR replaces them NET; we must
+      // wait for that gross->net swap to land and settle before reading, or we save 405 not 368.
+      const baseline = await gridSig();
+      hits.length = 0;
       const clicked = await tryClickSearch(page);
-      console.log(clicked ? '  → clicked SEARCH, waiting for data to settle...' : '  → could not find SEARCH automatically.');
+      console.log(clicked
+        ? `  → clicked SEARCH (grid before = ${baseline}); waiting for the gross→net re-render to settle...`
+        : '  → could not find SEARCH automatically.');
+      const settled = await waitForGridStable(baseline);
+      console.log(`  ⏳ grid settled at Dec "Room Occupied" = ${settled}`);
       await finalizeCapture();
     }
 
-    // NET GATE: a net-only report that never produced net numbers must NOT be uploaded.
-    // Mirror the period gate — set rejected so no normal CSV is written and nothing uploads.
+    // NET GATE: a net-only report that never captured net numbers (grid-matched) must NOT be
+    // saved. pickBestHit returns null on a gross/mismatched capture, so saved stays false here.
     if (needNet && !saved && !rejected) {
       rejected = true;
-      console.log('  ⛔ REJECTED: the Segment Code untick never committed — VHP kept returning GROSS numbers');
-      console.log('     (COMPLIMENT / HOUSE USE still included). Not saving a normal CSV, so it can never be');
-      console.log('     uploaded. Re-run when VHP is responsive, or set the Segment Code filter by hand.');
+      console.log('  ⛔ REJECTED: could not capture a NET forecast that matches the settled on-screen grid');
+      console.log('     (the Segment Code untick did not take, or the net re-render never landed). Not saving a');
+      console.log('     normal CSV, so nothing wrong can be uploaded. Re-run when VHP is responsive.');
     }
 
     // DIAG: save a picture of the scraper's OWN screen right after the pull, so we can see
