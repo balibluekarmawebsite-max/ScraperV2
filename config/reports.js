@@ -47,7 +47,19 @@ module.exports = {
     periodRequired: true,
     filters: {
       monthPicker: 'calendar_year',           // -> January of the current year
-      checkboxes: { 'Show Revenue': true },
+      checkboxes: {
+        'Show Revenue': true,
+        // PIN VHP's "Include ..." toggles. If we don't set them, the pull captures
+        // whatever state the live window was left in, so tentative/optional/waiting
+        // rooms get counted non-deterministically. That is what inflated BKDS/BKDU on
+        // 2026-12-10 (Tentative left ON -> Dec occupancy 72.22% / 403 rooms, vs the
+        // correct 65.95% / 368 rooms; BKV was untouched and stayed correct). The
+        // confirmed-on-the-books numbers that match the manual daily report are:
+        // Tentative OFF, Waiting List OFF, Global Reservation ON.
+        'Include Tentative': false,
+        'Include Waiting List': false,
+        'Include Global Reservation': true,
+      },
       segmentUntick: ['COMPLIMENT', 'HOUSE USE'],
     },
   },
@@ -79,7 +91,16 @@ module.exports = {
     periodRequired: true,
     filters: {
       monthPicker: 'current_month_this_year', // -> current month of the current year
-      checkboxes: { 'Show Revenue': true },
+      checkboxes: {
+        'Show Revenue': true,
+        // Same pinning as Section B (see the yearly-forecast entry above): confirmed-
+        // on-the-books occupancy, immune to the live window's leftover checkbox state.
+        // THIS is the feed the dashboard flagged on 2026-12-10 — Tentative left ON
+        // inflated room-nights ~+89% (BKDS) / +61% (BKDU) while BKV stayed correct.
+        'Include Tentative': false,
+        'Include Waiting List': false,
+        'Include Global Reservation': true,
+      },
       segmentUntick: ['COMPLIMENT', 'HOUSE USE'],
     },
   },
