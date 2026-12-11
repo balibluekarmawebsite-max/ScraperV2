@@ -536,8 +536,13 @@ async function runHotel(hotel, report) {
   // the untick never bound; if it excludes them yet the data is 403, VHP is ignoring it.
   const logPayload = (tag, resp) => {
     try {
+      const u = resp.url();
+      const q = u.includes('?') ? u.slice(u.indexOf('?') + 1) : '(no query string)';
+      console.log(`  🔎 ${tag} GET params: ${decodeURIComponent(q).replace(/\s+/g, ' ').slice(0, 1400)}`);
+    } catch (_) { /* ignore */ }
+    try {
       const pd = resp.request().postData();
-      if (pd) console.log(`  🔎 ${tag} request body: ${String(pd).replace(/\s+/g, ' ').slice(0, 1600)}`);
+      if (pd) console.log(`  🔎 ${tag} POST body: ${String(pd).replace(/\s+/g, ' ').slice(0, 1400)}`);
     } catch (_) { /* no body */ }
   };
 

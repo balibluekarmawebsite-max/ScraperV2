@@ -259,6 +259,32 @@ async function itemChecked(item) {
   } catch (_) { return null; }
 }
 
+// A REAL mouse click: scroll the element to center, move the cursor to its actual
+// coordinates, then click there. VHP's Segment Code multi-select IGNORES Playwright's
+// synthetic/force clicks for selection commits — the checkbox flips visually but the value
+// SEARCH submits does NOT change, so the report runs with ALL segments (the 403-vs-368
+// occupancy bug). The reference Python scraper hit the same wall and fixed it with
+// ActionChains real clicks (move_to_element -> pause -> click); this mirrors that exactly.
+// Falls back to a normal then forced locator click if the box can't be measured.
+async function realClick(page, locator) {
+  try { await locator.scrollIntoViewIfNeeded({ timeout: 2000 }); } catch (_) { /* best effort */ }
+  await page.waitForTimeout(150);
+  let box = null;
+  try { box = await locator.boundingBox(); } catch (_) { /* measure failed */ }
+  if (box && box.width > 0 && box.height > 0) {
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    try {
+      await page.mouse.move(x, y);
+      await page.waitForTimeout(60);
+      await page.mouse.click(x, y);
+      return true;
+    } catch (_) { /* fall through to locator clicks */ }
+  }
+  try { await locator.click({ timeout: 2000 }); return true; }
+  catch (_) { try { await locator.click({ force: true }); return true; } catch (_) { return false; } }
+}
+
 async function segmentUntick(page, excludeLabels) {
   const opts = await openSegmentMenu(page);
   if (opts.length === 0) {
@@ -272,7 +298,7 @@ async function segmentUntick(page, excludeLabels) {
     console.log(`    (config) Segment Code starts as "${startVal.slice(0, 60)}" — clicking "All" to reset`);
     const all = await segmentItemByLabel(page, 'All');
     if (all) {
-      await all.click({ force: true });
+      await realClick(page, all);
       await page.waitForTimeout(600);
     }
   } else {
@@ -296,8 +322,7 @@ async function segmentUntick(page, excludeLabels) {
       continue;
     }
     const before = await itemChecked(item);
-    await item.scrollIntoViewIfNeeded().catch(() => {});
-    await item.click({ force: true });
+    await realClick(page, item); // REAL click — force/synthetic clicks don't commit the selection
     await page.waitForTimeout(400);
     const item2 = await segmentItemByLabel(page, lbl);
     const after = item2 ? await itemChecked(item2) : null;
