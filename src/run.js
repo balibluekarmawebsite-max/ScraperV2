@@ -368,6 +368,17 @@ async function runHotel(hotel, report) {
     console.log('  🪟 maximized the scraper window');
   } catch (e) { console.log('  (window) could not maximize:', e.message); }
 
+  // DIAG: which tab are we driving, and is it the FOREGROUND one? A background tab
+  // (visibility=hidden) throttles rendering so VHP's controls never paint — the usual
+  // cause of a blank pull. connect() already called bringToFront(); this confirms it took.
+  try {
+    const pgs = context.pages();
+    const urls = pgs.map((p) => { try { return (p.url() || '').slice(0, 70); } catch (_) { return '?'; } });
+    const vis = await page.evaluate(() => document.visibilityState).catch(() => '?');
+    console.log(`  🪟 tabs open: ${pgs.length}; driving: ${urls[0] || '(blank)'}; visibility=${vis}`);
+    if (pgs.length > 1) console.log(`  🪟 other tabs: ${JSON.stringify(urls.slice(1))}`);
+  } catch (_) { /* diag best-effort */ }
+
   // DIAG: record EVERY VHP API call (method + URL + body). The report/prepare requests
   // carry NO filter params, so VHP must hold the segment filter server-side; this shows
   // whether unticking a segment fires a server update, and what SEARCH actually sends.

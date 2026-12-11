@@ -88,6 +88,14 @@ async function connect(hotel) {
   const browser = await chromium.connectOverCDP(cdpEndpoint(hotel.port));
   const context = browser.contexts()[0] || (await browser.newContext());
   const page = context.pages()[0] || (await context.newPage());
+  // Bring the attached tab to the FOREGROUND. Over CDP we attach to an existing
+  // tab that may be a BACKGROUND tab; Chrome throttles background tabs
+  // (document.hidden pauses requestAnimationFrame + throttles timers), and VHP's
+  // Quasar report paints its controls via rAF / CSS transitions — so in a hidden
+  // tab the XHRs fire (prepareMain16bl) but the filter panel / checkboxes / Segment
+  // field / SEARCH button NEVER render, and the whole pull finds nothing. Activating
+  // the tab lifts that throttle so the report actually paints.
+  await page.bringToFront().catch(() => {});
   return { browser, context, page };
 }
 
