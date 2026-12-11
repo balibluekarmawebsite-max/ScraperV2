@@ -358,6 +358,30 @@ async function runHotel(hotel, report) {
   }
   const { browser, context, page } = await connect(hotel);
 
+  // Maximize the re-attached window so filter controls aren't below the fold — the
+  // reference Python scraper does this before segment clicks ("controls sit below the fold
+  // on a small window, so ENLARGE the window and use REAL clicks").
+  try {
+    const session = await context.newCDPSession(page);
+    const { windowId } = await session.send('Browser.getWindowForTarget');
+    await session.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } });
+    console.log('  🪟 maximized the scraper window');
+  } catch (e) { console.log('  (window) could not maximize:', e.message); }
+
+  // DIAG: record EVERY VHP API call (method + URL + body). The report/prepare requests
+  // carry NO filter params, so VHP must hold the segment filter server-side; this shows
+  // whether unticking a segment fires a server update, and what SEARCH actually sends.
+  const reqLog = [];
+  context.on('request', (req) => {
+    try {
+      const u = req.url();
+      if (/fcast|segment|filter|criteria|report|rest|search|vhpss|occupan/i.test(u) &&
+          !/\.(js|css|png|jpe?g|svg|gif|woff2?|ico|map)(\?|$)/i.test(u)) {
+        reqLog.push({ m: req.method(), u, b: req.postData() || '' });
+      }
+    } catch (_) { /* ignore */ }
+  });
+
   let saved = false;
   let savedFile = null;
   let rejected = false;    // set if the period gate refuses a wrong-window capture
@@ -671,6 +695,13 @@ async function runHotel(hotel, report) {
       await page.screenshot({ path: shot });
       console.log(`  📸 scraper screen saved: ${shot}`);
     } catch (_) { /* screenshot is best-effort */ }
+    // DIAG: dump the recorded VHP API calls — look for a POST that carries the segment
+    // list (the server-side filter update) and see what SEARCH itself sends.
+    console.log(`  🧾 VHP API calls during this pull (${reqLog.length} recorded, showing last 30):`);
+    for (const r of reqLog.slice(-30)) {
+      const p = r.u.replace(/^https?:\/\/[^/]+/, '');
+      console.log(`     ${r.m} ${p.slice(0, 170)}${r.b ? '  body=' + r.b.replace(/\s+/g, ' ').slice(0, 500) : ''}`);
+    }
   }
 
   // Manual fallback: let the user click SEARCH themselves — only when a human is here.
