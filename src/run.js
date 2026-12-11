@@ -649,6 +649,45 @@ async function runHotel(hotel, report) {
     return { ok: false, reason: 'login-required' };
   }
 
+  // Wait for the Vue/Quasar REPORT BODY to mount before touching filters. goto fires
+  // 'domcontentloaded' before the SPA paints its controls; on a cold / blank re-attached
+  // window the filter panel, month picker, checkboxes, Segment field and even the SEARCH
+  // button are simply not in the DOM yet. Applying filters then finds NOTHING (no panel /
+  // no month / no segment / no buttons) and the whole pull is wasted — and an unattended
+  // morning run would silently skip the upload. Wait for a report-body control (the SEARCH
+  // button, or a known filter / grid element — NOT a shell element that exists on a blank
+  // page); if none appears, hard-reload once (re-auth if the reload bounced us to login).
+  const reportUiReady = async (timeoutMs) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const ok = await page.evaluate(() => {
+        const hasSearch = [...document.querySelectorAll('button')]
+          .some((b) => /search|recherch/i.test(b.textContent || ''));
+        const hasCtrl = document.querySelector(
+          "[data-cy='dropdown-segment-code'], [data-cy='field-month'], [data-cy='field-date'], .q-checkbox, .q-table__container, .vc-day"
+        );
+        return hasSearch || !!hasCtrl;
+      }).catch(() => false);
+      if (ok) return true;
+      await page.waitForTimeout(500);
+    }
+    return false;
+  };
+  if (await reportUiReady(30000)) {
+    console.log('  ✓ report UI ready');
+  } else {
+    console.log('  ⏳ report controls did not render (SPA not mounted) — hard-reloading once...');
+    await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+    if (!(await ensureLoggedIn(page, report, hotel))) {
+      await browser.close().catch(() => {});
+      return { ok: false, reason: 'login-required' };
+    }
+    console.log(await reportUiReady(30000)
+      ? '  ✓ report UI ready (after reload)'
+      : '  ⚠️  report controls STILL missing after reload — VHP may be slow or the window is in a bad state; proceeding (the safety gates will refuse bad data).');
+  }
+  await page.waitForTimeout(1000); // let Quasar finish laying the controls out
+
   // Apply the report's filters (month picker, checkboxes, Segment Code untick) BEFORE
   // clicking SEARCH. We capture every /vhpFOR/annualFcast response the filters trigger
   // (including the all-important segment-untick response, which carries the FILTERED
