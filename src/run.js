@@ -446,34 +446,42 @@ async function runHotel(hotel, report) {
   // The grid is the source of truth the user trusts (368, net of COMPLIMENT/HOUSE USE),
   // so we use it to pick the matching captured response. Best-effort — returns null if the
   // grid can't be read, and pickBestHit then falls back to the smallest in-window count.
-  const readDomDecRooms = async () => {
+  // Dump EVERY "Room Occupied" row in the page (there may be a hidden all-segments table
+  // behind the visible filtered one) with its first-month value and whether it's visible,
+  // plus what the Segment Code field shows. This tells us whether the scraper's own screen
+  // is 368 (untick worked on the grid) or 403 (untick didn't take) — the crux of the bug.
+  const readGridDiag = async () => {
     try {
       return await page.evaluate(() => {
         const toNum = (t) => parseFloat(String(t).replace(/,/g, ''));
         const isNum = (t) => /^-?[\d,]+(\.\d+)?$/.test(String(t).trim());
-        const nodes = Array.from(document.querySelectorAll('td,th,div,span,p'));
-        const label = nodes.find(
+        const isVisible = (el) => {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) return false;
+          const st = getComputedStyle(el);
+          return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
+        };
+        const firstNum = (label) => {
+          const row = label.closest('tr');
+          let nums = [];
+          if (row) {
+            nums = Array.from(row.querySelectorAll('td,th')).map((c) => c.textContent.trim()).filter(isNum).map(toNum);
+          } else {
+            let sib = label.nextElementSibling, g = 0;
+            while (sib && g++ < 20) { const t = sib.textContent.trim(); if (isNum(t)) nums.push(toNum(t)); sib = sib.nextElementSibling; }
+          }
+          return nums.length ? Math.round(nums[0]) : null;
+        };
+        const labels = Array.from(document.querySelectorAll('td,th,div,span,p')).filter(
           (el) => el.children.length === 0 && el.textContent && el.textContent.trim() === 'Room Occupied'
         );
-        if (!label) return null;
-        const row = label.closest('tr');
-        let nums = [];
-        if (row) {
-          nums = Array.from(row.querySelectorAll('td,th'))
-            .map((c) => c.textContent.trim())
-            .filter(isNum)
-            .map(toNum);
-        } else {
-          let sib = label.nextElementSibling, guard = 0;
-          while (sib && guard++ < 20) {
-            const t = sib.textContent.trim();
-            if (isNum(t)) nums.push(toNum(t));
-            sib = sib.nextElementSibling;
-          }
-        }
-        return nums.length ? Math.round(nums[0]) : null;
+        const rows = labels.map((el) => ({ value: firstNum(el), visible: isVisible(el) }));
+        let segText = '';
+        const seg = document.querySelector("[data-cy='dropdown-segment-code']");
+        if (seg) segText = (seg.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 140);
+        return { rows, segText };
       });
-    } catch (_) { return null; }
+    } catch (_) { return { rows: [], segText: '' }; }
   };
 
   // Choose which captured response to save. Among responses that PARSE and pass the
@@ -494,8 +502,13 @@ async function runHotel(hotel, report) {
     });
     const pool = inWindow.length ? inWindow : parsed;
 
-    const dom = await readDomDecRooms();
-    console.log(`  (pick) on-screen grid Dec "Room Occupied" = ${dom == null ? 'unreadable' : dom}`);
+    const diag = await readGridDiag();
+    const visRow = diag.rows.find((r) => r.visible && r.value != null);
+    const anyRow = diag.rows.find((r) => r.value != null);
+    const dom = visRow ? visRow.value : (anyRow ? anyRow.value : null);
+    console.log(`  (pick) grid "Room Occupied" rows (value/visible): ${JSON.stringify(diag.rows)}`);
+    console.log(`  (pick) Segment Code field shows: "${diag.segText}"`);
+    console.log(`  (pick) on-screen (visible) Dec "Room Occupied" = ${dom == null ? 'unreadable' : dom}`);
     console.log(`  (pick) captured in-window Dec room counts: ${pool.map((h) => h.fp.decRooms).join(', ') || '(none)'}`);
 
     let chosen = null, why = '';
@@ -517,9 +530,21 @@ async function runHotel(hotel, report) {
     return chosen.text;
   };
 
+  // DIAG: show the segment filter the SCRAPER actually sends VHP. VHP sets up the report
+  // in the Prepare POST and fetches it from annualFcast; the segment list lives in one of
+  // those request bodies. If it still contains COMPLIMENT / HOUSE USE (or an "all" flag),
+  // the untick never bound; if it excludes them yet the data is 403, VHP is ignoring it.
+  const logPayload = (tag, resp) => {
+    try {
+      const pd = resp.request().postData();
+      if (pd) console.log(`  🔎 ${tag} request body: ${String(pd).replace(/\s+/g, ' ').slice(0, 1600)}`);
+    } catch (_) { /* no body */ }
+  };
+
   context.on('response', async (resp) => {
     const url = resp.url();
     if (report.capturePrepare && url.includes(report.capturePrepare)) {
+      logPayload('PREPARE', resp);
       try {
         const j = JSON.parse(await resp.text());
         prepareMeta = report.metaFromPrepare ? report.metaFromPrepare(j) : {};
@@ -543,6 +568,7 @@ async function runHotel(hotel, report) {
             ? ` — Dec rooms=${fp.decRooms}, occ=${fp.occ}, window starts ${fp.month0 || '?'}`
             : ' — (not parseable as the forecast JSON)')
         );
+        logPayload('annualFcast', resp);
       } catch (_) { /* body not available as text yet — ignore */ }
     }
   });
@@ -632,6 +658,14 @@ async function runHotel(hotel, report) {
     const clicked = await tryClickSearch(page);
     console.log(clicked ? '  → clicked SEARCH, waiting for data to settle...' : '  → could not find SEARCH automatically.');
     await finalizeCapture();
+    // DIAG: save a picture of the scraper's OWN screen right after the pull, so we can see
+    // whether the segment untick actually took effect for the scraper (368) or not (403).
+    try {
+      fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+      const shot = path.join(OUTPUT_DIR, `_diag_${report.key}_${hotel.code}_${stamp()}.png`);
+      await page.screenshot({ path: shot });
+      console.log(`  📸 scraper screen saved: ${shot}`);
+    } catch (_) { /* screenshot is best-effort */ }
   }
 
   // Manual fallback: let the user click SEARCH themselves — only when a human is here.

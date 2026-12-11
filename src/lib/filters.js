@@ -267,12 +267,16 @@ async function segmentUntick(page, excludeLabels) {
   }
 
   // Deterministic start: if a partial selection persisted, re-select All first.
-  if ((await segmentValue(page)).toUpperCase() !== 'ALL') {
+  const startVal = (await segmentValue(page)).toUpperCase();
+  if (startVal !== 'ALL') {
+    console.log(`    (config) Segment Code starts as "${startVal.slice(0, 60)}" — clicking "All" to reset`);
     const all = await segmentItemByLabel(page, 'All');
     if (all) {
       await all.click({ force: true });
       await page.waitForTimeout(600);
     }
+  } else {
+    console.log('    (config) Segment Code starts as ALL (no reset click needed)');
   }
 
   const tokens = (excludeLabels || []).map(norm).filter(Boolean);
