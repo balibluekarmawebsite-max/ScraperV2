@@ -369,21 +369,20 @@ async function runHotel(hotel, report) {
   const periodTarget = (report.filters && report.filters.monthPicker)
     ? monthTarget(report.filters.monthPicker)
     : null;
-  // When a report defines filters, we must NOT capture VHP's default-month auto-load
-  // — we wait until the filters are applied and we've clicked SEARCH. `armed` gates
-  // that. Reports with no filters keep the old behavior (capture the first response).
-  let armed = !report.filters;
-  // VHP fires /vhpFOR/annualFcast SEVERAL times while the filters settle: the segment
-  // picker reselects "All" first (all segments -> a higher room count), each untick and
-  // checkbox re-runs the report, and finally SEARCH runs it once more. Only the LAST of
-  // those — the response that matches the settled on-screen table — is correct. The old
-  // code saved the FIRST response seen after arming and stopped, so a stale, not-yet-
-  // filtered response could be written while the screen showed the right numbers. That is
-  // exactly the 2026-12 BKDS/BKDU corruption: 403 rooms / 72.22% saved vs the on-screen
-  // 368 / 65.95%. So we KEEP THE LATEST matching response and write it out only once the
-  // capture traffic has gone quiet (finalizeCapture), guaranteeing the settled values.
-  let lastHitText = null;  // body of the most recent capture-URL response
-  let lastHitAt = 0;       // when it arrived (ms) — for the quiet-settle check
+  // We capture EVERY /vhpFOR/annualFcast response from page load on (armed = true) and
+  // choose the right one later, in pickBestHit. VHP fires this endpoint many times while
+  // the filters settle: the default-month auto-load, the segment picker reselecting "All"
+  // (ALL segments -> a higher room count), each untick, each checkbox, and finally SEARCH
+  // — and SEARCH itself can re-submit with the segment set back to All. So the LAST
+  // response is NOT reliably the filtered one; the 2026-12 BKDS/BKDU corruption (403 rooms
+  // / 72.22% saved vs the on-screen 368 / 65.95%) is an all-segments response winning even
+  // with no race. Instead of trusting arrival order, we keep every response and, once the
+  // traffic goes quiet, pick the one whose Dec room count matches the settled on-screen
+  // grid (net of COMPLIMENT / HOUSE USE), falling back to the smallest in-window count.
+  // The period gate still drops any wrong-month response before it can be saved.
+  let armed = true;
+  const hits = [];         // every capture-URL response seen: { text, at, fp, payload }
+  let lastHitAt = 0;       // when the most recent one arrived (ms) — for the quiet-settle check
 
   // Parse + period-gate + write the captured CSV. Called once the capture has settled.
   const saveCapture = (text) => {
@@ -428,6 +427,96 @@ async function runHotel(hotel, report) {
     console.log(`  💾 saved: ${savedFile}`);
   };
 
+  // Pull the Dec (first-month) "Room Occupied" + "Occupancy (%)" and the window-start
+  // month out of a captured response, by running it through the SAME parser the save uses.
+  // Returns null if the body isn't the forecast JSON (e.g. a Prepare/setup response).
+  const fingerprint = (text) => {
+    try {
+      const { csv, months } = report.parse(JSON.parse(text));
+      const lines = String(csv).split(/\r?\n/);
+      const roomLine = lines.find((l) => /^room occupied,/i.test(l));
+      const occLine = lines.find((l) => /^occupancy \(%\),/i.test(l));
+      const decRooms = roomLine ? Math.round(parseFloat(roomLine.split(',')[1])) : null;
+      const occ = occLine ? occLine.split(',')[1] : null;
+      return { decRooms, occ, month0: months && months[0], csv, months };
+    } catch (_) { return null; }
+  };
+
+  // Read the first-month "Room Occupied" value straight off the settled on-screen grid.
+  // The grid is the source of truth the user trusts (368, net of COMPLIMENT/HOUSE USE),
+  // so we use it to pick the matching captured response. Best-effort — returns null if the
+  // grid can't be read, and pickBestHit then falls back to the smallest in-window count.
+  const readDomDecRooms = async () => {
+    try {
+      return await page.evaluate(() => {
+        const toNum = (t) => parseFloat(String(t).replace(/,/g, ''));
+        const isNum = (t) => /^-?[\d,]+(\.\d+)?$/.test(String(t).trim());
+        const nodes = Array.from(document.querySelectorAll('td,th,div,span,p'));
+        const label = nodes.find(
+          (el) => el.children.length === 0 && el.textContent && el.textContent.trim() === 'Room Occupied'
+        );
+        if (!label) return null;
+        const row = label.closest('tr');
+        let nums = [];
+        if (row) {
+          nums = Array.from(row.querySelectorAll('td,th'))
+            .map((c) => c.textContent.trim())
+            .filter(isNum)
+            .map(toNum);
+        } else {
+          let sib = label.nextElementSibling, guard = 0;
+          while (sib && guard++ < 20) {
+            const t = sib.textContent.trim();
+            if (isNum(t)) nums.push(toNum(t));
+            sib = sib.nextElementSibling;
+          }
+        }
+        return nums.length ? Math.round(nums[0]) : null;
+      });
+    } catch (_) { return null; }
+  };
+
+  // Choose which captured response to save. Among responses that PARSE and pass the
+  // period gate (right window), prefer the one whose Dec room count equals the on-screen
+  // grid; if the grid can't be read, take the SMALLEST count (fully net of COMPLIMENT /
+  // HOUSE USE). This is immune to response ordering, late all-segments responses, and a
+  // SEARCH that re-broadens to All — the defects that produced 403/72.22 instead of
+  // 368/65.95. Returns the chosen body text, or null if nothing usable was captured.
+  const pickBestHit = async () => {
+    const parsed = hits.filter((h) => h.fp && h.fp.decRooms != null);
+    if (!parsed.length) {
+      console.log('  (pick) no parseable forecast response captured.');
+      return hits.length ? hits[hits.length - 1].text : null;
+    }
+    const inWindow = parsed.filter((h) => {
+      if (!(report.periodRequired && periodTarget)) return true;
+      return windowStatus(periodTarget.month, monthNameToNum(h.fp.month0), periodOk).ok;
+    });
+    const pool = inWindow.length ? inWindow : parsed;
+
+    const dom = await readDomDecRooms();
+    console.log(`  (pick) on-screen grid Dec "Room Occupied" = ${dom == null ? 'unreadable' : dom}`);
+    console.log(`  (pick) captured in-window Dec room counts: ${pool.map((h) => h.fp.decRooms).join(', ') || '(none)'}`);
+
+    let chosen = null, why = '';
+    if (dom != null) {
+      chosen = pool.find((h) => h.fp.decRooms === dom);
+      if (chosen) why = `matches the on-screen grid (${dom})`;
+    }
+    if (!chosen) {
+      chosen = pool.reduce((a, b) => (b.fp.decRooms < a.fp.decRooms ? b : a));
+      why = dom != null
+        ? `no captured response equals the grid's ${dom}; using the smallest in-window count (${chosen.fp.decRooms})`
+        : `grid unreadable; using the smallest in-window count (${chosen.fp.decRooms})`;
+    }
+    console.log(`  (pick) chose Dec rooms=${chosen.fp.decRooms}, occ=${chosen.fp.occ} — ${why}`);
+    if (dom != null && chosen.fp.decRooms !== dom) {
+      console.log('  ⚠️  saved numbers do NOT match the on-screen grid — the correct filtered');
+      console.log('      response never arrived as /vhpFOR/annualFcast. Please paste this log.');
+    }
+    return chosen.text;
+  };
+
   context.on('response', async (resp) => {
     const url = resp.url();
     if (report.capturePrepare && url.includes(report.capturePrepare)) {
@@ -440,24 +529,37 @@ async function runHotel(hotel, report) {
     if (url.includes(report.captureUrl) && !(report.excludeUrl && url.includes(report.excludeUrl))) {
       try {
         const text = await resp.text();
-        lastHitText = text;          // keep the LATEST; the settled response wins
         lastHitAt = Date.now();
-        console.log(`  ↻ report response (${text.length} chars)`); // may be superseded
+        let payload = '';
+        try { payload = resp.request().postData() || ''; } catch (_) { /* no body */ }
+        const fp = fingerprint(text);
+        hits.push({ text, at: lastHitAt, fp, payload });
+        // Print each response's identity so a SINGLE run shows the whole sequence: how many
+        // times VHP fired, the window each covers, and the room count each carries. The
+        // all-segments responses read ~403/72.22; the correct filtered one 368/65.95.
+        console.log(
+          `  ↻ report response (${text.length} chars)` +
+          (fp && fp.decRooms != null
+            ? ` — Dec rooms=${fp.decRooms}, occ=${fp.occ}, window starts ${fp.month0 || '?'}`
+            : ' — (not parseable as the forecast JSON)')
+        );
       } catch (_) { /* body not available as text yet — ignore */ }
     }
   });
 
-  // Wait until the capture traffic has been quiet for `quietMs` (so `lastHitText` is the
-  // SETTLED response that matches the screen), then write it. Also writes the latest hit
-  // if the overall `timeoutMs` passes first (best effort). No-op if nothing was captured.
+  // Wait until the capture traffic has been quiet for `quietMs` (so every response for the
+  // settled screen has arrived), then let pickBestHit choose which one to write. Proceeds
+  // after `timeoutMs` even if traffic never fully settles. No-op if nothing was captured.
   const finalizeCapture = async (quietMs = 1500, timeoutMs = 25000) => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline && !saved && !rejected) {
-      if (lastHitText && Date.now() - lastHitAt >= quietMs) break;
+      if (hits.length && Date.now() - lastHitAt >= quietMs) break;
       await page.waitForTimeout(250);
     }
-    if (!saved && !rejected && lastHitText) {
-      try { saveCapture(lastHitText); } catch (e) { console.log('  ⚠️  capture/parse/save error:', e.message); }
+    if (saved || rejected) return;
+    const best = await pickBestHit();
+    if (best) {
+      try { saveCapture(best); } catch (e) { console.log('  ⚠️  capture/parse/save error:', e.message); }
     }
   };
 
@@ -470,10 +572,11 @@ async function runHotel(hotel, report) {
     return { ok: false, reason: 'login-required' };
   }
 
-  // Apply the report's filters (month picker, checkboxes, Segment Code untick)
-  // BEFORE arming capture + clicking SEARCH, so we save the FILTERED response and
-  // not VHP's default-month data. Any mid-filter auto-search is ignored (armed is
-  // still false); we arm only once the filters are in place.
+  // Apply the report's filters (month picker, checkboxes, Segment Code untick) BEFORE
+  // clicking SEARCH. We capture every /vhpFOR/annualFcast response the filters trigger
+  // (including the all-important segment-untick response, which carries the FILTERED
+  // numbers); pickBestHit later keeps the one matching the settled on-screen grid and the
+  // period gate drops wrong-month ones, so VHP's default-month auto-load can't be saved.
   if (report.filters) {
     try {
       const res = await applyFilters(page, report.filters);
@@ -483,14 +586,11 @@ async function runHotel(hotel, report) {
       periodOk = false; // filters threw -> treat the window as unverified; the data gate still checks it
       console.log('  ⚠️  filter error (the window will be checked against the data):', e.message);
     }
-    // Let the filter-change requests finish and be IGNORED before we arm. Applying the
-    // filters re-runs the report several times (the segment picker reselects "All" first
-    // -> ALL segments / a higher room count, then each untick re-runs it); those early
-    // responses carry WRONG numbers. Draining them here, while armed is still false,
-    // means the keep-latest capture starts clean and the SEARCH response below is the
-    // one we keep.
-    await page.waitForTimeout(2000);
-    armed = true;
+    // No drain / no re-arm here (armed has been true since page load). We deliberately KEEP
+    // the filter-change responses: the segment untick fires /vhpFOR/annualFcast with the
+    // FILTERED segment set — that is the response carrying the correct net numbers, and
+    // VHP's SEARCH can re-broaden to All. pickBestHit sorts them out after the grid settles.
+    await page.waitForTimeout(500);
   }
 
   // EXPORT-CSV reports (e.g. cancellation): don't intercept JSON. Click SEARCH to
