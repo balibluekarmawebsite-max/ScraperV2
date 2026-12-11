@@ -668,18 +668,22 @@ async function runHotel(hotel, report) {
   // morning run would silently skip the upload. Wait for a report-body control (the SEARCH
   // button, or a known filter / grid element — NOT a shell element that exists on a blank
   // page); if none appears, hard-reload once (re-auth if the reload bounced us to login).
+  // Scan EVERY frame (top + any iframe) for a report-body control, so controls living in
+  // VHP's /VHPWebBased1 iframe still count as "ready" and we don't reload needlessly.
   const reportUiReady = async (timeoutMs) => {
     const deadline = Date.now() + timeoutMs;
+    const probe = () => {
+      const hasSearch = [...document.querySelectorAll('button')]
+        .some((b) => /search|recherch/i.test(b.textContent || ''));
+      const hasCtrl = document.querySelector(
+        "[data-cy='dropdown-segment-code'], [data-cy='field-month'], [data-cy='field-date'], .q-checkbox, .q-table__container, .vc-day"
+      );
+      return hasSearch || !!hasCtrl;
+    };
     while (Date.now() < deadline) {
-      const ok = await page.evaluate(() => {
-        const hasSearch = [...document.querySelectorAll('button')]
-          .some((b) => /search|recherch/i.test(b.textContent || ''));
-        const hasCtrl = document.querySelector(
-          "[data-cy='dropdown-segment-code'], [data-cy='field-month'], [data-cy='field-date'], .q-checkbox, .q-table__container, .vc-day"
-        );
-        return hasSearch || !!hasCtrl;
-      }).catch(() => false);
-      if (ok) return true;
+      for (const f of page.frames()) {
+        if (await f.evaluate(probe).catch(() => false)) return true;
+      }
       await page.waitForTimeout(500);
     }
     return false;
@@ -698,6 +702,30 @@ async function runHotel(hotel, report) {
       : '  ⚠️  report controls STILL missing after reload — VHP may be slow or the window is in a bad state; proceeding (the safety gates will refuse bad data).');
   }
   await page.waitForTimeout(1000); // let Quasar finish laying the controls out
+
+  // DIAG: dump the FRAME TREE and where the report controls actually live. VHP's report app
+  // is served from /VHPWebBased1 while the page URL is /fr/report/... — two app bases, which
+  // usually means the report renders inside an IFRAME. Playwright's page.* selectors only
+  // search the TOP frame, so they'd find nothing even though the report paints fine. This
+  // says definitively whether the controls are in a child frame (and which), or the page is
+  // simply erroring/empty (top body text).
+  try {
+    const frames = page.frames();
+    console.log(`  🔬 frames: ${frames.length}`);
+    for (const f of frames) {
+      let furl = '?'; try { furl = (f.url() || '').slice(0, 90); } catch (_) { /* detached */ }
+      const c = await f.evaluate(() => ({
+        btn: document.querySelectorAll('button').length,
+        qfield: document.querySelectorAll('.q-field').length,
+        qcheck: document.querySelectorAll('.q-checkbox').length,
+        datacy: document.querySelectorAll('[data-cy]').length,
+        iframe: document.querySelectorAll('iframe').length,
+      })).catch(() => null);
+      console.log(`     [frame] ${JSON.stringify(furl)} -> ${c ? JSON.stringify(c) : '(evaluate failed)'}`);
+    }
+    const body = await page.evaluate(() => ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').trim().slice(0, 200)).catch(() => '');
+    console.log(`  🔬 top-frame body text: ${JSON.stringify(body) || '(empty)'}`);
+  } catch (e) { console.log('  🔬 frame diag error:', e.message); }
 
   // Apply the report's filters (month picker, checkboxes, Segment Code untick) BEFORE
   // clicking SEARCH. We capture every /vhpFOR/annualFcast response the filters trigger
