@@ -21,7 +21,7 @@ const { connect, spawnDetached, cdpAlive, OUTPUT_DIR } = require('./lib/browser'
 const { waitForEnter } = require('./lib/prompt');
 const { applyFilters, segmentUntick, monthTarget } = require('./lib/filters');
 const { acquireRunLock, touchRunLock, releaseRunLock } = require('./lib/lock');
-const { attemptAutoLogin } = require('./lib/autologin');
+const { attemptAutoLogin, dismissInfoDialog } = require('./lib/autologin');
 const { uploadReportCsv, uploadDailyCsv, uploadDailyJson, loadConfig, weekEnding } = require('./lib/uploader');
 const { monthNameToNum, monthNumToName, windowStatus } = require('./lib/period');
 const { downloadCsv } = require('./lib/export');
@@ -167,7 +167,10 @@ async function tryClickSearch(page) {
 
   const deadline = Date.now() + 8000;
   for (let pass = 0; ; pass++) {
-    if (pass > 0) await page.keyboard.press('Escape').catch(() => {}); // clear a stray overlay
+    if (pass > 0) {
+      await dismissInfoDialog(page).catch(() => {}); // click OK on VHP's "license valid until" popup if it's covering SEARCH
+      await page.keyboard.press('Escape').catch(() => {}); // clear any other stray overlay
+    }
 
     // (a) Normal click when the button is on-screen and actionable. This respects
     //     actionability, so it won't fire through a popup on top of SEARCH (it
@@ -334,7 +337,13 @@ async function ensureLoggedIn(page, report, hotel) {
     if (await searchButtonReady(page)) { needLogin = false; break; }
     await page.waitForTimeout(500);
   }
-  if (!needLogin) return true;
+  if (!needLogin) {
+    // A live session can still load with VHP's "license valid until" info popup sitting over
+    // the report; clear it now so the later SEARCH click isn't intercepted (which would
+    // otherwise silently blank-pull). No-op when the popup isn't showing.
+    await dismissInfoDialog(page).catch(() => {});
+    return true;
+  }
 
   console.log(wasExpiredDialog
     ? `  🔑 Session EXPIRED for ${hotel.code} (VHP showed the "please re-login" popup).`
@@ -360,6 +369,7 @@ async function ensureLoggedIn(page, report, hotel) {
     console.log(`  🔓 auto-login succeeded for ${hotel.code}`);
     await page.goto(report.url, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(3000);
+    await dismissInfoDialog(page).catch(() => {}); // clear the "license valid until" popup if it reloaded with the report
     return true;
   }
 

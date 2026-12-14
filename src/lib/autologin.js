@@ -214,6 +214,38 @@ async function clickSubmit(page, cap) {
   try { await cap.press('Enter'); return true; } catch (_) { return false; }
 }
 
+// After the CAPTCHA is accepted, VHP SOMETIMES pops an "Information" modal ON TOP of the
+// login form — e.g. "Your license is valid until : dd/mm/yyyy. Please contact ... Technical
+// Support ..." with a single OK button — and the login does NOT finish until OK is clicked.
+// Left un-clicked, the form stays up, confirmLoggedIn never sees it disappear, and the
+// attempt is wrongly recorded as a FAILED login — twice in a row trips the breaker and
+// disables auto-login (exactly the bkvillage symptom). So whenever this benign info popup is
+// showing, click its OK to let the login proceed. Detection is deliberately narrow (the
+// licence / "valid until" / technical-support wording) so we never dismiss a dialog that
+// needs real attention, and we only ever click a button labelled exactly "OK". Returns true
+// if it clicked OK. Never throws.
+async function dismissInfoDialog(page) {
+  try {
+    const txt = await page.evaluate(() => ((document.body && document.body.innerText) || '')).catch(() => '');
+    if (!/licen[sc]e\s+is\s+valid\s+until|valid\s+until\s*:|contact\s+your.*technical\s+support/i.test(txt)) return false;
+    for (const make of [
+      () => page.getByRole('button', { name: /^\s*ok\s*$/i }),
+      () => page.locator(".q-dialog button, .q-dialog__inner button, .el-message-box__btns button, [role='dialog'] button")
+        .filter({ hasText: /^\s*ok\s*$/i }),
+    ]) {
+      try {
+        const b = make().first();
+        if ((await b.count()) > 0 && (await b.isVisible().catch(() => false))) {
+          await b.click({ timeout: 2000 }).catch(() => {});
+          await page.waitForTimeout(500);
+          return true;
+        }
+      } catch (_) { /* try the next target */ }
+    }
+  } catch (_) { /* ignore — best effort, must never break the login path */ }
+  return false;
+}
+
 // Confirm a POSITIVE logged-in state. This gate is load-bearing for the circuit
 // breaker: it is the ONLY thing that clears a recorded failure, so a false "logged
 // in" would erase failures and let auto-login hammer the account. So we don't trust
@@ -228,6 +260,10 @@ async function confirmLoggedIn(page, report) {
   let streak = 0;
   while (Date.now() < end) {
     await page.waitForTimeout(600);
+    // VHP may have popped the "license valid until / Information" modal over the form after
+    // accepting the CAPTCHA; click its OK so the login can actually complete. Without this the
+    // form never goes away and we would wrongly record a failed login (tripping the breaker).
+    await dismissInfoDialog(page);
     let ok = false;
     try {
       const url = (page.url() || '').toLowerCase();
@@ -250,6 +286,7 @@ async function confirmLoggedIn(page, report) {
   }
   const end2 = Date.now() + 15000;
   while (Date.now() < end2) {
+    await dismissInfoDialog(page); // the info popup can also ride in on the report load
     try {
       if ((await page.getByRole('button', { name: /search/i }).first().count()) > 0) return true;
       if (await visible(page.locator(PASS_SEL).first())) return false; // bounced back to login
@@ -370,6 +407,7 @@ async function attemptAutoLogin(page, hotel, report) {
 
 module.exports = {
   attemptAutoLogin,
+  dismissInfoDialog, // used by run.js to clear VHP's "license valid until" popup on the live session
   fillCreds, // used by src/test-fill.js (safe, no-submit validation)
   clickSubmit, // exported for the browser test (one-submit-per-call property)
   // exported for the safety unit test:
