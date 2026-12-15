@@ -42,12 +42,37 @@ const POSITIONAL = ARGS.filter((a) => !a.startsWith('--'));
 const REPORT_KEY = POSITIONAL[0] || 'yearly-forecast';
 const HOTEL_FILTER = POSITIONAL.slice(1);
 
+// Optional date overrides for ON-DEMAND RE-PULLS (src/poll.js). All default to the real
+// "now", so a normal run (daily / weekly / manual) behaves EXACTLY as before.
+//   --as-of=YYYY-MM-DD         effective "today" for ALL window / period / month / week math
+//   --snapshot-date=YYYY-MM-DD the daily feed's snapshotDate stamp (default: --as-of / today)
+//   --result-json=<path>       write this run's per-hotel results as JSON (the poller reads it)
+const flagVal = (name) => {
+  const pre = `--${name}=`;
+  const hit = ARGS.find((a) => a.startsWith(pre));
+  return hit ? hit.slice(pre.length) : null;
+};
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const AS_OF = flagVal('as-of');
+const SNAPSHOT_DATE = flagVal('snapshot-date');
+const RESULT_JSON = flagVal('result-json');
+for (const [n, v] of [['as-of', AS_OF], ['snapshot-date', SNAPSHOT_DATE]]) {
+  if (v && !ISO_DATE_RE.test(v)) { console.error(`Bad --${n}=${v} (expected YYYY-MM-DD)`); process.exit(2); }
+}
+// Effective "today": a fixed LOCAL-midnight date when --as-of is given, else the real clock.
+// Every window / period / month / week calculation reads this, so a re-pull of an older day
+// reproduces exactly what that day's live run would have captured.
+const EFFECTIVE_TODAY = AS_OF
+  ? (() => { const [y, m, d] = AS_OF.split('-').map(Number); return new Date(y, m - 1, d); })()
+  : new Date();
+
 const stamp = () => new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
 
 // Today's LOCAL date as YYYY-MM-DD — the `snapshotDate` the daily feeds are keyed by
-// (matches the production scraper's date.today() on the always-on PC, Bali time).
+// (matches the production scraper's date.today() on the always-on PC, Bali time). Reads
+// EFFECTIVE_TODAY, so under --as-of it stamps the day being reproduced, not the real now.
 const today = () => {
-  const d = new Date();
+  const d = EFFECTIVE_TODAY;
   const z = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
 };
@@ -66,7 +91,7 @@ async function pushToDashboard(hotel, report, file) {
     const feed = report.daily.feed;
     // snapshotDate defaults to today; a feed opts out with `daily.snapshotDate: false`
     // (e.g. cancellation/departure read their dates from the file/body instead).
-    const snapshotDate = report.daily.snapshotDate === false ? null : today();
+    const snapshotDate = report.daily.snapshotDate === false ? null : (SNAPSHOT_DATE || today());
     process.stdout.write(`  ↑ uploading ${hotel.code} -> ${hotel.property} (daily:${feed}${snapshotDate ? ' ' + snapshotDate : ''}) ... `);
     try {
       const res = await uploadDailyCsv({
@@ -96,7 +121,7 @@ async function pushToDashboard(hotel, report, file) {
       property: hotel.property,
       section: report.section,
       source: `scraperv2:${report.key}`,
-      weekEndingDate: weekEnding(),
+      weekEndingDate: weekEnding(EFFECTIVE_TODAY),
       requireVia: report.requireVia || null,
       uploadName: `scraperv2-${hotel.property.toLowerCase()}-${report.key}.csv`,
       cfg,
@@ -452,7 +477,7 @@ async function runHotel(hotel, report) {
   // The month this report's window MUST start at (e.g. January for calendar_year),
   // or null if the report has no month filter.
   const periodTarget = (report.filters && report.filters.monthPicker)
-    ? monthTarget(report.filters.monthPicker)
+    ? monthTarget(report.filters.monthPicker, EFFECTIVE_TODAY)
     : null;
   // We capture EVERY /vhpFOR/annualFcast response from page load on (armed = true) and
   // choose the right one later, in pickBestHit. VHP fires this endpoint many times while
@@ -836,7 +861,7 @@ async function runHotel(hotel, report) {
   // period gate drops wrong-month ones, so VHP's default-month auto-load can't be saved.
   if (report.filters) {
     try {
-      const res = await applyFilters(page, report.filters);
+      const res = await applyFilters(page, report.filters, EFFECTIVE_TODAY);
       filterTag = res.monthTag;
       periodOk = res.periodOk;
       segmentNet = res.segmentNet;
@@ -1022,7 +1047,7 @@ async function runJsonFeedHotel(hotel, report) {
       // response, so a settle after SEARCH lets the final (To-Date) response win.
       let rwHandler = null;
       const rw = (sp.mode === 'json' && sp.rowWindow)
-        ? (() => { const b = new Date(); b.setDate(b.getDate() + sp.rowWindow.toDays); return { boundIso: isoDate(b), chosen: null, sawWide: false, sawEmpty: false }; })()
+        ? (() => { const b = new Date(EFFECTIVE_TODAY); b.setDate(b.getDate() + sp.rowWindow.toDays); return { boundIso: isoDate(b), chosen: null, sawWide: false, sawEmpty: false }; })()
         : null;
       if (rw) {
         rwHandler = async (resp) => {
@@ -1042,7 +1067,7 @@ async function runJsonFeedHotel(hotel, report) {
 
       // Filters first; periodOk tells us whether the window was positively verified.
       let periodOk = null;
-      try { periodOk = (await applyFilters(page, sp.filters)).periodOk; }
+      try { periodOk = (await applyFilters(page, sp.filters, EFFECTIVE_TODAY)).periodOk; }
       catch (e) { periodOk = false; console.log('  ⚠️  filter error:', e.message); }
 
       const bail = (reason) => {
@@ -1085,7 +1110,7 @@ async function runJsonFeedHotel(hotel, report) {
         console.log(`  ✅ ${sp.key}: captured ${rows.length} row(s), latest ${sp.rowWindow.dateKey} <= ${rw.boundIso}`);
         sub[sp.key] = { rows, json: rw.chosen };
       } else if (sp.mode === 'json') {
-        const want = sp.filters && sp.filters.period ? resolveRange(sp.filters.period, new Date()) : null;
+        const want = sp.filters && sp.filters.period ? resolveRange(sp.filters.period, EFFECTIVE_TODAY) : null;
         let latest = null;
         const handler = async (resp) => {
           try { if (resp.url().includes(sp.captureUrl)) latest = JSON.parse(await resp.text()); } catch (_) { /* not json yet */ }
@@ -1180,7 +1205,7 @@ async function runJsonFeedHotel(hotel, report) {
 
   await browser.close().catch(() => {});
 
-  const { payload, summary } = report.jsonFeed.build(sub, { property: hotel.property, today: new Date() });
+  const { payload, summary } = report.jsonFeed.build(sub, { property: hotel.property, today: EFFECTIVE_TODAY });
   // Prefer a feed-provided headline/detail (departure and future feeds); fall back to
   // reservation's arrivals/pickups shape so that feed logs exactly as before.
   if (summary.headline) {
@@ -1248,5 +1273,31 @@ async function runJsonFeedHotel(hotel, report) {
   // Exit non-zero if any targeted hotel's scrape failed, or (under --upload) its
   // upload failed — so a scheduler can tell a bad run from a good one.
   const allOk = results.every((r) => r.ok && (!r.upload || r.upload.ok));
+
+  // On-demand re-pull (src/poll.js) reads this file to report each job's outcome + written
+  // count. Only written when --result-json=<path> is passed; a normal run ignores it.
+  if (RESULT_JSON) {
+    try {
+      const propOf = (code) => (targets.find((h) => h.code === code) || {}).property || null;
+      const out = {
+        ok: allOk,
+        reportKey: REPORT_KEY,
+        asOf: AS_OF || null,
+        snapshotDate: (report.daily && report.daily.snapshotDate === false) ? null : (SNAPSHOT_DATE || today()),
+        results: results.map((r) => ({
+          hotel: r.hotel,
+          property: propOf(r.hotel),
+          ok: !!r.ok,
+          reason: r.ok ? null : (r.reason || 'failed'),
+          written: r.upload && r.upload.written != null ? r.upload.written : null,
+          upload: r.upload
+            ? { ok: !!r.upload.ok, written: r.upload.written != null ? r.upload.written : null, via: r.upload.via || null, reason: r.upload.ok ? null : (r.upload.reason || null) }
+            : null,
+        })),
+      };
+      fs.writeFileSync(RESULT_JSON, JSON.stringify(out, null, 2));
+    } catch (e) { console.error('could not write --result-json:', e.message); }
+  }
+
   process.exit(allOk ? 0 : 1);
 })();

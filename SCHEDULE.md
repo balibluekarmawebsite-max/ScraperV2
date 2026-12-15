@@ -160,3 +160,72 @@ Test it by hand once (pulls the current week now; safe to re-run):
 Then open the newest `logs\weekly-*.log` — you want three `uploaded` lines and
 `done rc=0`. The handy commands are the same as the daily task, with the name
 `"ScraperV2 Weekly Pull"` (`schtasks /run`, `/query ... /v /fo list`, `/delete`).
+
+## On-demand re-pulls — the dashboard's "Re-pull" button
+
+The daily/weekly pulls run on a **schedule**. The dashboard also has a **Re-pull** button
+that lets someone ask for *one specific thing* on demand — "re-scrape BKV's occupancy for
+2026-12-04", "re-import that Section-C week", "rebuild Section B for 2026". Each click
+**queues a job**; a worker has to **claim** it, run the matching report, and report the
+result back. That worker is **`src/poll.js`** (the Node replacement for the old PC's retired
+Python `poller.py`, which stopped on 2026-12-04 and left the queue stuck).
+
+It does **not** re-implement scraping. For each job it shells out to the **same**
+`src/run.js --upload --unattended` path the morning and Friday pulls use, with two date
+flags so an older day is reproduced faithfully:
+
+- `--as-of=YYYY-MM-DD` — the effective "today" for all window / month / week math.
+- `--snapshot-date=YYYY-MM-DD` — the daily feed's `snapshotDate` stamp (occupancy).
+
+Job → report mapping (run `node src/poll.js --list` to print it for your config):
+
+| Job | Runs | Dates |
+|-----|------|-------|
+| **Section B** (one calendar year) | `yearly-forecast` | `--as-of=<year>-01-01` |
+| **Section C** (one Fri→Thu week) | `reservation-weekly` | `--as-of=<thursday>+1` (the window and the `week_ending` label then always land on the job's Thursday) |
+| **Section D** `occupancy` | `yearly-forecast-pickup` | `--as-of=D --snapshot-date=D` |
+| **Section D** `cancellation` | `cancellation-daily` | `--as-of=D+1` (window resolves to D..D) |
+| **Section D** `reservation` | `reservation-daily` | `--as-of=D+1` |
+| **Section D** `departure` | `departure-daily` | `--as-of=D+1` |
+| **Section D** `all` / none | all four of the above | as above |
+
+### One-time setup
+
+1. **Token.** The poller needs a token for the job queue. Set `VHP_JOBS_TOKEN`, or it falls
+   back to the dashboard token (`config\dashboard.js`, or the `IMPORT_API_TOKEN` env var) —
+   the same one the uploads already use. Optionally set `VHP_WORKER_ID` to name this worker
+   (default: the PC's hostname). Set these as **user** environment variables (PowerShell:
+   `setx VHP_JOBS_TOKEN "…"`) so they're present in the logon session.
+2. **Auto-start.** It starts **automatically at logon** — the `startup.bat` you already set up
+   for keep-alive now *also* launches the poller watchdog (`run-poll.bat`) in its own
+   minimized window. **Nothing new to schedule.** If you haven't set up the Startup-folder
+   shortcut yet, it's in the "Keep the windows alive & survive a restart" section above.
+
+### The watchdog (`run-poll.bat`)
+
+`run-poll.bat` is a restart loop: it `git pull`s, runs `node src/poll.js`, and when the
+poller exits it waits 10 s and starts it again. The poller **self-exits every ~4 hours** so
+each restart picks up freshly pushed code — it can't silently wedge or drift onto stale code.
+A single-instance guard means a stray second copy just exits. **To stop it, close its window.**
+
+The poller also **won't claim a job while the 6 AM or Friday pull is running** (they share a
+lock file), so it never drives the 3 Chrome windows at the same time as a scheduled pull.
+
+### Test it now
+
+```bat
+node src\poll.js --list
+```
+
+```bat
+node src\poll.js --once
+```
+
+`--list` prints the config + mapping (no network, safe anywhere). `--once` claims **at most
+one** job, runs it, reports the result, then exits — the safe way to watch one real re-pull
+end-to-end before trusting the loop. Start the full watchdog by hand with `.\run-poll.bat`,
+then open the newest `logs\poll-*.log`.
+
+> If a **Section C** re-pull comes back **failed with a 409**, that week is **approved
+> (locked)** on the dashboard — reopen it there, then re-queue the job. (Same lock that
+> blocked the 2026-12-10 weekly upload.)

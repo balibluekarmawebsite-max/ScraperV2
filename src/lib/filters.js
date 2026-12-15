@@ -27,8 +27,7 @@ const segPause = (page, mult = 1) => page.waitForTimeout(Math.round(SEG_PACE * m
 // ---------------------------------------------------------------------------
 // period -> a concrete {month, year} target for the month picker
 // ---------------------------------------------------------------------------
-function monthTarget(spec) {
-  const now = new Date();
+function monthTarget(spec, now = new Date()) {
   const y = now.getFullYear();
   const m = now.getMonth() + 1; // 1..12
   if (spec === 'calendar_year') return { month: 1, year: y };
@@ -385,7 +384,10 @@ function escapeRe(s) {
 // ---------------------------------------------------------------------------
 // orchestrator: apply a whole `filters` spec, return the month tag (or null)
 // ---------------------------------------------------------------------------
-async function applyFilters(page, filters) {
+// `today` is the effective "today" (default: the real clock). run.js passes EFFECTIVE_TODAY
+// so an on-demand re-pull (--as-of) resolves the SAME month / date window that day's live
+// run would have, keeping the month picker, the To-Date and the range deterministic.
+async function applyFilters(page, filters, today = new Date()) {
   if (!filters) return { monthTag: null, periodOk: null, segmentNet: null };
   console.log('  ⚙️  applying report filters...');
   console.log(`    (panel) ${await ensureFilterPanelOpen(page)}`);
@@ -393,7 +395,7 @@ async function applyFilters(page, filters) {
   let tag = null;
   let periodOk = null; // whether the month picker was set AND verified (null = no month filter)
   if (filters.monthPicker) {
-    const target = monthTarget(filters.monthPicker);
+    const target = monthTarget(filters.monthPicker, today);
     if (target) {
       periodOk = await setMonthPicker(page, target); // propagated so the caller can gate on a wrong window
       tag = monthTag(target); // name the file by the intended period, deterministically
@@ -419,7 +421,7 @@ async function applyFilters(page, filters) {
   // a failed set forces periodOk false so the caller's gate refuses a wrong window.
   if (filters.toDate) {
     const off = filters.toDate.to_days != null ? filters.toDate.to_days : (filters.toDate.days || 0);
-    const r = resolveRange({ from_days: off, to_days: off }, new Date());
+    const r = resolveRange({ from_days: off, to_days: off }, today);
     const tOk = r ? await setSingleDate(page, filters.toDateLabel || 'To Date', r.start) : false;
     periodOk = periodOk === null ? tOk : (periodOk && tOk);
   }
@@ -437,7 +439,7 @@ async function applyFilters(page, filters) {
   // (e.g. { days_back:1, include_today:false } = yesterday only). periodOk gates
   // the upload just like the month picker does.
   if (filters.period) {
-    const range = resolveRange(filters.period, new Date());
+    const range = resolveRange(filters.period, today);
     if (range) {
       const dOk = await setDateRange(page, range.start, range.end);
       periodOk = periodOk === null ? dOk : (periodOk && dOk);
