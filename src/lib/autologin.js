@@ -17,6 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const { PROFILES_DIR } = require('./browser');
 const captcha = require('./captcha');
+const { totp } = require('./totp');
 const AL = require('../../config/autologin');
 
 const PASS_SEL = "input[data-cy='password-input-login'], input[type='password']";
@@ -303,6 +304,170 @@ async function confirmLoggedIn(page, report) {
   return false;
 }
 
+// --- Authenticator-app (TOTP) 2FA --------------------------------------------------------
+// After a correct password + CAPTCHA, VHP may show a "two-factor" screen asking for the
+// 6-digit code from the account's authenticator app. The scraper answers it itself: it holds
+// the same base32 secret (config/credentials.js -> totpSecret) and generates the SAME code the
+// phone shows (src/lib/totp.js). This step runs between the login submit and confirmLoggedIn,
+// fills the code and submits EXACTLY ONCE (mirroring clickSubmit's one-submit discipline). It
+// is a careful no-op whenever there is no fillable 2FA field — so accounts without 2FA, a
+// remembered device, or a login form still up after a wrong CAPTCHA are all unchanged — and it
+// NEVER throws. The generated code is never logged; only field metadata is, for diagnostics.
+
+// Narrow page-text signal that we are really on a 2FA screen (never matches a report's
+// "Segment Code" or an ordinary form). It lets us fill a 2FA field that has weak/no identifying
+// attributes; without it, we only fill a field that carries a STRONG OTP signal of its own.
+const TWOFA_TEXT_RE = /two[-\s]?factor|2fa\b|authenticat|verification\s*code|verify\s*your\s*identity|one[-\s]?time\s*(?:code|password)|google\s*authenticator|enter\s*the\s*(?:6|six)[-\s]?digit|security\s*code|kode\s*(?:otp|verifikasi)/i;
+
+// Browser-side finder/filler for the 2FA code field. Always returns a plain object (never a
+// function/undefined), like FILL_CREDS_FN. mode 'scan' is resolve-only (no side effects);
+// mode 'fill' sets the value via the native setter + input/change events so Vue's v-model
+// updates. allowWeak permits a sole, attribute-less field ONLY when the caller has already
+// confirmed 2FA page text. NOTE: a real FUNCTION (see the FILL_CREDS_FN note).
+const TWOFA_FN = (args) => {
+  const mode = args[0];
+  const digits = args[1] || '';
+  const allowWeak = !!args[2];
+  const vis = (e) => { try { const r = e.getBoundingClientRect(); return r.width >= 1 && r.height >= 1; } catch (_) { return false; } };
+  const attr = (e, a) => e.getAttribute(a) || '';
+  const blob = (e) => ['data-cy', 'name', 'id', 'placeholder', 'aria-label', 'autocomplete', 'inputmode', 'type'].map((a) => attr(e, a)).join(' ').toLowerCase();
+  const setVal = (el, v) => {
+    const d = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (d && d.set) d.set.call(el, v); else el.value = v;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+  };
+  const skip = ['password', 'checkbox', 'radio', 'hidden', 'button', 'submit', 'file', 'image', 'range', 'color'];
+  const isHotelcode = (e) => /hotel|property|outlet|tenant/.test(blob(e)) || (e.value || '').charAt(0) === '@';
+  const isCaptcha = (e) => /captcha/.test(blob(e));
+  // report/filter fields that must NEVER be mistaken for the OTP box
+  const isFilter = (e) => /segment|filter|search|month|year|date|period|outlet|room\b|rate|revenue|occupan|currency/.test(blob(e));
+  const OTP_RE = /otp|2fa|mfa|totp|token|one[-_ ]?time|onetime|verif|authenticat|two[-_ ]?factor|\bcode\b|\bpin\b|digit/;
+  const info = (e) => ({ dataCy: attr(e, 'data-cy'), name: attr(e, 'name'), id: attr(e, 'id'), placeholder: attr(e, 'placeholder'), ariaLabel: attr(e, 'aria-label'), type: attr(e, 'type') || 'text', inputmode: attr(e, 'inputmode'), autocomplete: attr(e, 'autocomplete'), maxlength: attr(e, 'maxlength'), valueLen: (e.value || '').length });
+
+  const allInputs = Array.from(document.querySelectorAll('input')).filter(vis).filter((e) => !skip.includes((attr(e, 'type') || 'text').toLowerCase()));
+  const passPresent = Array.from(document.querySelectorAll("input[type='password']")).some(vis);
+  const dump = allInputs.map(info);
+  const candidates = allInputs.filter((e) => !isHotelcode(e) && !isCaptcha(e));
+
+  // 6-box OTP UIs: several single-character inputs.
+  const boxes = candidates.filter((e) => parseInt(attr(e, 'maxlength') || '0', 10) === 1 && !isFilter(e));
+  const hasBoxes = boxes.length >= 4 && boxes.length <= 8;
+
+  const scored = candidates.map((e) => {
+    let s = 0;
+    if (/one-time-code/.test(attr(e, 'autocomplete'))) s += 100;
+    if (OTP_RE.test(blob(e))) s += 80;
+    const im = attr(e, 'inputmode'); const ty = attr(e, 'type');
+    if (im === 'numeric' || ty === 'tel' || ty === 'number') s += 20;
+    const ml = parseInt(attr(e, 'maxlength') || '0', 10);
+    if (ml >= 4 && ml <= 8) s += 20;
+    if (isFilter(e)) s -= 200;
+    return { e, s };
+  }).sort((a, b) => b.s - a.s);
+  const best = scored.length ? scored[0] : null;
+
+  let target = null;
+  if (hasBoxes) target = 'boxes';
+  else if (best && best.s >= 80) target = best.e;                                       // strong OTP signal
+  else if (allowWeak && best && best.s > 0) target = best.e;                             // weak signal + 2FA page text
+  else if (allowWeak && candidates.length === 1 && !passPresent) target = candidates[0]; // sole field + 2FA page text
+
+  let filled = false;
+  if (mode === 'fill' && target && digits) {
+    if (target === 'boxes') {
+      for (let i = 0; i < digits.length && i < boxes.length; i++) {
+        try { boxes[i].focus(); } catch (_) { /* ignore */ }
+        setVal(boxes[i], digits[i]);
+        boxes[i].dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: digits[i] }));
+        boxes[i].dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: digits[i] }));
+      }
+      filled = true;
+    } else {
+      try { target.focus(); } catch (_) { /* ignore */ }
+      setVal(target, digits);
+      filled = true;
+    }
+  }
+
+  return { present: !!target, passPresent, boxes: hasBoxes ? boxes.length : 0, best: best ? { info: info(best.e), score: best.s } : null, dump, filled };
+};
+
+async function twofaScan(page, mode, digits, allowWeak) {
+  try {
+    const r = await page.evaluate(TWOFA_FN, [mode, digits || '', !!allowWeak]);
+    return r && typeof r === 'object' ? r : { present: false, passPresent: false, boxes: 0, best: null, dump: [], filled: false };
+  } catch (_) { return { present: false, passPresent: false, boxes: 0, best: null, dump: [], filled: false }; }
+}
+
+async function pageSays2fa(page) {
+  try {
+    const txt = await page.evaluate(() => ((document.body && document.body.innerText) || '')).catch(() => '');
+    return TWOFA_TEXT_RE.test(txt);
+  } catch (_) { return false; }
+}
+
+// Click a Verify/Continue/Submit button ONCE (fall back to Enter). Same one-submit discipline
+// as clickSubmit: resolve a button without side effects, then do exactly one click OR one Enter.
+async function clickVerify(page) {
+  const strategies = [
+    () => page.getByRole('button', { name: /verify|continue|confirm|submit|log\s*in|sign\s*in|lanjut|masuk|kirim|verifikasi/i }),
+    () => page.locator("button[type='submit'], button[data-cy*='submit' i], button[data-cy*='verify' i], button[data-cy*='confirm' i]"),
+    () => page.locator('button:has-text("Verify"), button:has-text("Continue"), button:has-text("Confirm"), button:has-text("Submit")'),
+  ];
+  for (const make of strategies) {
+    try {
+      const loc = make().first();
+      if ((await loc.count()) > 0 && (await loc.isVisible())) {
+        try { await loc.click({ timeout: 5000 }); } catch (_) { /* may have dispatched — never retry */ }
+        return true;
+      }
+    } catch (_) { /* try next */ }
+  }
+  try { await page.keyboard.press('Enter'); return true; } catch (_) { return false; }
+}
+
+// Orchestrate the 2FA step after a login submit. Returns a short status string; never throws.
+// 'none' means no fillable 2FA field (proceed as normal); 'done' means a code was filled and
+// submitted; the rest ('no-secret'/'bad-secret'/'fill-failed'/'error') hand off to a human.
+async function handle2fa(page, creds, code, log) {
+  try {
+    // Wait briefly for a 2FA screen to render after the submit. Exit early once it's clearly a
+    // logged-in page (left the login form, no 2FA field/text) so a no-2FA login stays fast.
+    let scan = { present: false, passPresent: true, boxes: 0, best: null, dump: [], filled: false };
+    let is2fa = false;
+    let clear = 0;
+    const end = Date.now() + 6000;
+    while (Date.now() < end) {
+      is2fa = await pageSays2fa(page);
+      scan = await twofaScan(page, 'scan', '', is2fa);
+      if (scan.present) break;
+      if (!is2fa && !scan.passPresent) { if (++clear >= 2) break; } else clear = 0;
+      await page.waitForTimeout(400);
+    }
+
+    if (scan.present || is2fa) {
+      logAttempt(code, { event: '2fa', present: scan.present, is2faText: is2fa, boxes: scan.boxes, best: scan.best, inputs: scan.dump });
+      log(`2FA screen: field=${scan.best ? JSON.stringify(scan.best.info) : (scan.boxes ? `${scan.boxes} boxes` : 'none found')} (pageText2FA=${is2fa})`);
+    }
+    if (!scan.present) return 'none'; // not a fillable 2FA screen -> let confirmLoggedIn decide
+
+    if (!creds.totpSecret) { log('2FA required but no totpSecret for this hotel in credentials.js — handing to a human'); return 'no-secret'; }
+    let digits;
+    try { digits = totp(creds.totpSecret); } catch (e) { log(`could not generate the 2FA code — check totpSecret in credentials.js (${e.message})`); return 'bad-secret'; }
+
+    const r = await twofaScan(page, 'fill', digits, is2fa);
+    if (!r.filled) { log('found a 2FA field but could not fill it — handing to a human'); return 'fill-failed'; }
+    log('2FA code filled — submitting');
+    await clickVerify(page);
+    return 'done';
+  } catch (e) {
+    try { log(`2FA step error (${e.message})`); } catch (_) { /* ignore */ }
+    return 'error';
+  }
+}
+
 // Try to auto-log-in the current (login) page for `hotel`. Returns true only if a
 // logged-in state is confirmed. Never throws.
 async function attemptAutoLogin(page, hotel, report) {
@@ -388,8 +553,14 @@ async function attemptAutoLogin(page, hotel, report) {
     } catch (e) { log(`could not submit the login: ${e.message}`); return false; }
     if (!submitted) { log('could not find the LOG IN button to submit'); return false; }
 
+    // If VHP shows an authenticator-app 2FA screen after the password + CAPTCHA, answer it
+    // with a freshly-generated TOTP code. No-op (returns 'none') when there is no 2FA field,
+    // so accounts without 2FA — and the "CAPTCHA was wrong, form still up" case — are
+    // unchanged. confirmLoggedIn is still the ONLY thing that clears the recorded failure.
+    const twofa = await handle2fa(page, creds, code, log);
+
     const ok = await confirmLoggedIn(page, report);
-    logAttempt(code, { confidence: Number(read.confidence.toFixed(3)), digits: read.digits, attempt, ok });
+    logAttempt(code, { confidence: Number(read.confidence.toFixed(3)), digits: read.digits, attempt, twofa, ok });
     if (ok) {
       resetBreaker(code); // confirmed in -> clear the recorded failure(s)
       log(`logged in OK (CAPTCHA '${read.digits}' accepted${attempt > 1 ? `, attempt ${attempt}` : ''})`);
@@ -417,6 +588,8 @@ module.exports = {
   dismissInfoDialog, // used by run.js to clear VHP's "license valid until" popup on the live session
   fillCreds, // used by src/test-fill.js (safe, no-submit validation)
   clickSubmit, // exported for the browser test (one-submit-per-call property)
+  handle2fa, // exported for the 2FA unit/integration test
+  loadCredentials, // exported so tests can check totpSecret plumbing
   // exported for the safety unit test:
   captchaBlocked,
   recordFailure,
