@@ -163,7 +163,14 @@ function loadCredentials(code) {
     if (!fs.existsSync(p)) return null;
     const all = require(p); // eslint-disable-line global-require
     const c = all && all[code];
-    if (c && c.username && c.password) return { username: String(c.username), password: String(c.password) };
+    if (c && c.username && c.password) {
+      const out = { username: String(c.username), password: String(c.password) };
+      // Optional authenticator-app 2FA secret (base32). Carried through if present so the
+      // login path can generate the 6-digit code; absent/empty means this account has no 2FA.
+      const secret = c.totpSecret || c.totp || c.otpSecret;
+      if (secret) out.totpSecret = String(secret);
+      return out;
+    }
     return null;
   } catch (_) {
     return null;
