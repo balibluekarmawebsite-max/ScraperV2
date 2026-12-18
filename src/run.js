@@ -22,9 +22,9 @@ const { waitForEnter } = require('./lib/prompt');
 const { applyFilters, segmentUntick, monthTarget } = require('./lib/filters');
 const { acquireRunLock, touchRunLock, releaseRunLock } = require('./lib/lock');
 const { attemptAutoLogin, dismissInfoDialog } = require('./lib/autologin');
-const { uploadReportCsv, uploadDailyCsv, uploadDailyJson, loadConfig, weekEnding } = require('./lib/uploader');
+const { uploadReportCsv, uploadDailyCsv, uploadDailyJson, uploadGuestsCsv, postAnalyticsArrivals, loadConfig, weekEnding } = require('./lib/uploader');
 const { monthNameToNum, monthNumToName, windowStatus } = require('./lib/period');
-const { downloadCsv } = require('./lib/export');
+const { downloadCsv, readCsvText } = require('./lib/export');
 const { resolveRange, isoDate } = require('./lib/daterange');
 const { readCsvRows } = require('./reports/dailyJson');
 
@@ -84,6 +84,32 @@ async function pushToDashboard(hotel, report, file) {
   const cfg = loadConfig();
   if (ONCE) cfg.retryBackoffs = [];
   if (!cfg.token) { console.log(`  ⚠️  ${hotel.code}: no dashboard token (config/dashboard.js) — not uploading`); return { ok: false, reason: 'no-token' }; }
+
+  // SALES/GUESTS path: a report carrying a `sales` marker posts its RAW CSV (as JSON text) to
+  // the dashboard's guests table (/api/sales/guests {property,scope,csv,source}) AND the new
+  // raw-arrivals analytics table (/api/analytics/arrivals {property,csv,source}). Both are
+  // idempotent (insert-only dedupe). The CSV holds GUEST NAMES (PII): we read it, log only the
+  // byte count + the header row, and NEVER print the rows. A failure on EITHER post is a
+  // failure (so a broken feed is never silently half-done), but we always attempt both.
+  if (report.sales) {
+    let csv;
+    try { csv = readCsvText(file); }
+    catch (e) { console.log(`  ❌ ${hotel.code}: could not read the guest CSV (${e.message})`); return { ok: false, reason: `read-failed: ${e.message}` }; }
+    const header = (csv.split(/\r?\n/, 1)[0] || '').slice(0, 200);
+    console.log(`  🔒 guest CSV: ${Buffer.byteLength(csv, 'utf8')} bytes (PII — rows not shown). header: ${header}`);
+    const scope = report.sales.scope || 'MTD';
+    const source = report.sales.source || `vhp:${report.key}`;
+    const out = {};
+    process.stdout.write(`  ↑ uploading ${hotel.code} -> ${hotel.property} (sales:guests ${scope}) ... `);
+    try { await uploadGuestsCsv({ property: hotel.property, csv, scope, source, cfg }); console.log('✅ ok'); out.guests = { ok: true }; }
+    catch (e) { console.log(`❌ ${e.message}`); out.guests = { ok: false, reason: e.message }; }
+    process.stdout.write(`  ↑ uploading ${hotel.code} -> ${hotel.property} (analytics:arrivals) ... `);
+    try { await postAnalyticsArrivals({ property: hotel.property, csv, source, cfg }); console.log('✅ ok'); out.analytics = { ok: true }; }
+    catch (e) { console.log(`❌ ${e.message}`); out.analytics = { ok: false, reason: e.message }; }
+    const ok = !!(out.guests.ok && out.analytics.ok);
+    const reason = ok ? null : `guests:${out.guests.ok ? 'ok' : out.guests.reason}; analytics:${out.analytics.ok ? 'ok' : out.analytics.reason}`;
+    return { ok, reason, guests: out.guests, analytics: out.analytics };
+  }
 
   // DAILY FEED path: a report carrying a `daily` marker posts to /api/daily/<feed>
   // (idempotent upsert keyed by property + snapshotDate), NOT Section B/C /api/import.
@@ -893,12 +919,15 @@ async function runHotel(hotel, report) {
     console.log(clicked ? '  → clicked SEARCH, loading the table...' : '  → could not find SEARCH automatically.');
     // Wait for the results table to render (a cold morning load can be slow; the
     // export button is located relative to it), then a short settle for the rows.
-    await page.locator('.q-table__container').first().waitFor({ state: 'visible', timeout: 20000 }).catch(() => {});
+    // A report may raise these for a HEAVY query (e.g. the monthly Arrival Guest feed,
+    // searchTimeout/downloadTimeout 300s) that VHP takes minutes to build and export.
+    const searchTimeout = report.searchTimeout || 20000;
+    await page.locator('.q-table__container').first().waitFor({ state: 'visible', timeout: searchTimeout }).catch(() => {});
     await page.waitForTimeout(3000);
     try {
       fs.mkdirSync(OUTPUT_DIR, { recursive: true });
       const dest = path.join(OUTPUT_DIR, `${report.key}_${hotel.code}_${stamp()}.csv`);
-      const { path: file, size } = await downloadCsv(page, dest, { log: (m) => console.log('  ' + m) });
+      const { path: file, size } = await downloadCsv(page, dest, { timeout: report.downloadTimeout || 30000, log: (m) => console.log('  ' + m) });
       console.log(`  💾 saved native CSV: ${file} (${size} bytes)`);
       await browser.close().catch(() => {});
       return { ok: true, file };

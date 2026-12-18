@@ -201,14 +201,18 @@ async function uploadReportCsv({ filePath, property, section, source, weekEnding
 // treated as transient and retried, exactly like the import path.
 // ---------------------------------------------------------------------------
 
-// The /api/daily/<feed> URL, derived from the configured /api/import URL so a
-// custom host (e.g. a staging dashboard) carries over automatically.
-function dailyUrl(cfg, feed) {
+// An arbitrary /api/<path> URL, derived from the configured /api/import URL so a custom
+// host (e.g. a staging dashboard) carries over automatically to every endpoint.
+function apiUrl(cfg, pathname) {
   const base = (cfg && cfg.url) || DEFAULT_URL;
-  if (/\/api\/import\/?$/.test(base)) return base.replace(/\/api\/import\/?$/, `/api/daily/${feed}`);
-  try { const u = new URL(base); u.pathname = `/api/daily/${feed}`; return u.toString(); }
-  catch (_) { return `https://dashboard.bluekarmasecrets.com/api/daily/${feed}`; }
+  const p = pathname.startsWith('/') ? pathname : `/${pathname}`;
+  if (/\/api\/import\/?$/.test(base)) return base.replace(/\/api\/import\/?$/, p);
+  try { const u = new URL(base); u.pathname = p; return u.toString(); }
+  catch (_) { return `https://dashboard.bluekarmasecrets.com${p}`; }
 }
+
+// The /api/daily/<feed> URL (reservation/departure/pickup/cancellation).
+function dailyUrl(cfg, feed) { return apiUrl(cfg, `/api/daily/${feed}`); }
 
 // One JSON POST. Returns { status, text, contentType } or throws a network Error.
 async function postJsonOnce(url, token, payload, timeout) {
@@ -247,17 +251,11 @@ async function uploadDailyCsv({ filePath, feed, property, snapshotDate = null, s
   });
 }
 
-// POST an aggregated JSON body to a daily feed: 'reservation' or 'departure'.
-// Idempotent -> accept any non-HTML 2xx. Retries network errors + 429/5xx + a
-// 2xx HTML cold start, mirroring uploadFile.
-async function uploadDailyJson({ feed, payload, cfg }) {
-  cfg = cfg || loadConfig();
-  if (!feed) throw new UploadError('missing daily feed (reservation|departure)');
-  if (!payload || !payload.property) throw new UploadError('daily JSON payload needs a property (BKDS|BKDU|BKV)');
-  if (!cfg.token) {
-    throw new UploadError('no dashboard token — set token in config/dashboard.js, or the IMPORT_API_TOKEN env var');
-  }
-  const url = dailyUrl(cfg, feed);
+// Core: one JSON POST to `url` with retries (network + 429/5xx + a 2xx HTML cold start).
+// Idempotent endpoints -> any real (non-HTML) 2xx is success; the body is returned with
+// ok/_status/_timings added. Throws UploadError on a non-retryable status or spent retries.
+// Shared by the daily-JSON feeds and the monthly guests/analytics feeds.
+async function postJsonWithRetries(url, payload, cfg) {
   const backoffs = cfg.retryBackoffs || [];
   const timings = [];
   let attempt = 0;
@@ -302,14 +300,58 @@ async function uploadDailyJson({ feed, payload, cfg }) {
   }
 }
 
+// POST an aggregated JSON body to a daily feed: 'reservation' or 'departure'.
+// Idempotent -> accept any non-HTML 2xx. Retries network errors + 429/5xx + a 2xx HTML cold start.
+async function uploadDailyJson({ feed, payload, cfg }) {
+  cfg = cfg || loadConfig();
+  if (!feed) throw new UploadError('missing daily feed (reservation|departure)');
+  if (!payload || !payload.property) throw new UploadError('daily JSON payload needs a property (BKDS|BKDU|BKV)');
+  if (!cfg.token) {
+    throw new UploadError('no dashboard token — set token in config/dashboard.js, or the IMPORT_API_TOKEN env var');
+  }
+  return postJsonWithRetries(dailyUrl(cfg, feed), payload, cfg);
+}
+
+// ---------------------------------------------------------------------------
+// MONTHLY GUESTS feed — VHP's "Arrival Guest" CSV, posted VERBATIM as JSON (the dashboard
+// parses it; no column map on our side). Ports the Python scraper's run_guests ->
+// post_json({property,scope,csv,source}) to /api/sales/guests, and ALSO posts the same CSV
+// to the NEW raw-arrivals analytics table (/api/analytics/arrivals, no scope). Both endpoints
+// are idempotent (insert-only dedupe on property+reservation number) and accept any real 2xx.
+// The CSV holds GUEST NAMES (PII): callers pass the already-read text and must never print it.
+// ---------------------------------------------------------------------------
+
+// POST the guest CSV to the dashboard's guests table: { property, scope, csv, source }.
+async function uploadGuestsCsv({ property, csv, scope = 'MTD', source = 'vhp:arrival-guest', cfg }) {
+  cfg = cfg || loadConfig();
+  if (!property) throw new UploadError('missing dashboard property (BKDS|BKDU|BKV)');
+  if (!cfg.token) throw new UploadError('no dashboard token — set token in config/dashboard.js, or the IMPORT_API_TOKEN env var');
+  const payload = { property: String(property).toUpperCase(), scope, csv: csv || '' };
+  if (source) payload.source = source;
+  return postJsonWithRetries(apiUrl(cfg, '/api/sales/guests'), payload, cfg);
+}
+
+// POST the SAME guest CSV to the raw-arrivals analytics table: { property, csv, source }.
+async function postAnalyticsArrivals({ property, csv, source = 'vhp:arrival-guest', cfg }) {
+  cfg = cfg || loadConfig();
+  if (!property) throw new UploadError('missing dashboard property (BKDS|BKDU|BKV)');
+  if (!cfg.token) throw new UploadError('no dashboard token — set token in config/dashboard.js, or the IMPORT_API_TOKEN env var');
+  const payload = { property: String(property).toUpperCase(), csv: csv || '' };
+  if (source) payload.source = source;
+  return postJsonWithRetries(apiUrl(cfg, '/api/analytics/arrivals'), payload, cfg);
+}
+
 module.exports = {
   UploadError,
   loadConfig,
   weekEnding,
   uploadFile,
   uploadReportCsv,
+  apiUrl,
   dailyUrl,
   uploadDailyCsv,
   uploadDailyJson,
+  uploadGuestsCsv,
+  postAnalyticsArrivals,
   DEFAULT_URL,
 };

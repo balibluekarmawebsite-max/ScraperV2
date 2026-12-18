@@ -85,4 +85,16 @@ async function downloadCsv(page, destPath, { timeout = 30000, log = () => {} } =
   return { path: destPath, size };
 }
 
-module.exports = { pickCsvIndex, clickExportCsv, downloadCsv };
+// Read an exported CSV as TEXT for a JSON upload, mirroring the old Python scraper's
+// _read_text (daily_json.py): strip VHP's UTF-8 BOM (so the dashboard parser sees a clean
+// first column name), and fall back to latin1 for the odd non-UTF-8 byte in a guest name —
+// so a PII value is never mangled into the U+FFFD replacement char. Strips the BOM at the
+// BYTE level first, so it also works on the latin1 fallback path. Pure (unit-tested).
+function readCsvText(filePath) {
+  let buf = fs.readFileSync(filePath);
+  if (buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) buf = buf.slice(3); // strip UTF-8 BOM bytes
+  const utf8 = buf.toString('utf8');
+  return utf8.includes('\uFFFD') ? buf.toString('latin1') : utf8; // invalid UTF-8 -> cp1252/latin-1 family
+}
+
+module.exports = { pickCsvIndex, clickExportCsv, downloadCsv, readCsvText };

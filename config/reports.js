@@ -198,4 +198,40 @@ module.exports = {
     periodRequired: true,
     filters: { period: 'last_complete_week' },
   },
+
+  // 1.7 Arrival Guest MONTHLY feed — VHP's raw guest list, posted to the dashboard's guests
+  // table AND the new raw-arrivals analytics table (both idempotent, insert-only dedupe).
+  // Ports the old Python scraper's `arrival-guest` monthly feed (vhpscraperdata config.py /
+  // daily_reports.run_guests), which ScraperV2 never had, PLUS the dashboard's new
+  // /api/analytics/arrivals POST requested 2026-12-18.
+  //
+  // Scope = the WHOLE calendar month of --as-of (default: the current month): date range
+  // {month}-01 .. last day of month — so the current month includes still-future on-the-books
+  // arrivals, and a back-fill of a past month (node src/run.js arrival-guest --as-of=2026-06-10)
+  // gets that month in full. 'Display Room Rate' is ticked so the CSV carries the rate column.
+  //
+  // exportCsv:true reuses the native "Export to CSV" + save path (like cancellation); the
+  // `sales` marker routes the saved CSV to the two JSON endpoints in src/run.js pushToDashboard.
+  // The query is HEAVY, so searchTimeout/downloadTimeout are 5 min (matching the Python scraper).
+  //
+  // PII: the CSV holds guest names — read + POSTed to the dashboard, never printed in full or
+  // committed (output/ is git-ignored; run.js logs only a byte count + the header row).
+  //
+  // cadence:'monthly' is NOT yet wired to an auto-runner (daily.js/weekly.js only) — run it
+  // explicitly:  node src/run.js arrival-guest [hotel] --upload. A monthly schedule + a
+  // back-fill helper follow once it's live-tested on all three hotels.
+  'arrival-guest': {
+    name: 'Arrival Guest (monthly guests feed)',
+    cadence: 'monthly',
+    url: 'https://e1-vhp.com/fr/report/arrival-guest',
+    exportCsv: true,
+    sales: { scope: 'MTD', source: 'vhp:arrival-guest' },
+    periodRequired: true,
+    searchTimeout: 300000,
+    downloadTimeout: 300000,
+    filters: {
+      period: 'calendar_month',
+      checkboxes: { 'Display Room Rate': true },
+    },
+  },
 };

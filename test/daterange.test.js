@@ -52,6 +52,22 @@ const TODAY = new Date(2026, 11, 8);
   eq('current_month end', dr.isoDate(c.end), '2026-12-08');
 }
 
+// 'calendar_month' — the WHOLE month of the effective date (Arrival Guest monthly feed).
+// Unlike current_month (which ends TODAY), it runs 1st .. LAST day, so the current month
+// still includes future on-the-books arrivals and a back-filled past month comes in full.
+{
+  // Dec 2026 (31 days) — ends on the 31st, NOT today (the 8th).
+  const d = dr.resolveRange('calendar_month', TODAY);
+  eq('calendar_month start = 1st', dr.isoDate(d.start), '2026-12-01');
+  eq('calendar_month end = last day (31st, not today)', dr.isoDate(d.end), '2026-12-31');
+  // Feb 2026 (non-leap) — ends on the 28th.
+  const f = dr.resolveRange('calendar_month', new Date(2026, 1, 10));
+  eq('calendar_month Feb non-leap end = 28th', dr.isoDate(f.end), '2026-02-28');
+  // Feb 2024 (leap) — ends on the 29th.
+  const l = dr.resolveRange('calendar_month', new Date(2024, 1, 10));
+  eq('calendar_month Feb leap end = 29th', dr.isoDate(l.end), '2024-02-29');
+}
+
 // default / unknown -> null (leave VHP's own window)
 eq('null period -> null', dr.resolveRange(null, TODAY), null);
 eq('unknown string -> null', dr.resolveRange('whatever', TODAY), null);

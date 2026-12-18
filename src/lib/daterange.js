@@ -82,6 +82,13 @@ function resolveRange(period, today = new Date()) {
     if (period === 'current_month') {
       return { start: new Date(base.getFullYear(), base.getMonth(), 1), end: base };
     }
+    // The WHOLE calendar month of `today` (1st .. last day), driven by --as-of. Used by the
+    // Arrival Guest monthly feed, whose scope is {month}-01 .. last day of that month (so for
+    // the current month it includes still-future on-the-books arrivals, and a back-fill of a
+    // past month gets that month in full). `new Date(y, m+1, 0)` = day 0 of next month = last.
+    if (period === 'calendar_month') {
+      return { start: new Date(base.getFullYear(), base.getMonth(), 1), end: new Date(base.getFullYear(), base.getMonth() + 1, 0) };
+    }
     if (period === 'last_complete_week') return lastCompleteWeek(base);
     return null;
   }

@@ -6,7 +6,7 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { uploadReportCsv, weekEnding, UploadError } = require('../src/lib/uploader');
+const { uploadReportCsv, weekEnding, UploadError, apiUrl, uploadGuestsCsv, postAnalyticsArrivals } = require('../src/lib/uploader');
 
 let failed = 0;
 const check = (name, cond) => { if (cond) { console.log('  ok:', name); } else { console.log('  FAIL:', name); failed++; } };
@@ -18,7 +18,7 @@ function startServer(queue) {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
-      record.push({ auth: req.headers.authorization || '', ctype: req.headers['content-type'] || '', body: Buffer.concat(chunks).toString('utf8') });
+      record.push({ auth: req.headers.authorization || '', ctype: req.headers['content-type'] || '', body: Buffer.concat(chunks).toString('utf8'), path: req.url });
       const next = queue.shift() || { status: 200, body: JSON.stringify({ ok: true }) };
       res.writeHead(next.status, { 'content-type': next.ctype || 'application/json' });
       res.end(next.body);
@@ -132,6 +132,71 @@ const cfgFor = (port, over = {}) => Object.assign({ url: `http://127.0.0.1:${por
     const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, via: 'vhp' }) }]);
     await uploadReportCsv({ filePath: csv, property: 'BKDU', section: 'B', requireVia: 'vhp', uploadName: 'scraperv2-bkdu-yearly-forecast.csv', cfg: cfgFor(s.port) });
     check('I: multipart file uses uploadName', /name="file"; filename="scraperv2-bkdu-yearly-forecast\.csv"/.test(s.record[0].body));
+    s.close();
+  }
+
+  // === MONTHLY guests + analytics feeds (Arrival Guest) =====================
+
+  // --- J. apiUrl derives sibling endpoints from the configured /api/import base,
+  //        so a custom/staging host carries over to every endpoint automatically.
+  {
+    check('J: apiUrl -> /api/sales/guests', apiUrl({ url: 'http://h:9/api/import' }, '/api/sales/guests') === 'http://h:9/api/sales/guests');
+    check('J: apiUrl -> /api/analytics/arrivals', apiUrl({ url: 'https://dash.example.com/api/import' }, '/api/analytics/arrivals') === 'https://dash.example.com/api/analytics/arrivals');
+    check('J: apiUrl tolerates a trailing slash on the base', apiUrl({ url: 'http://h:9/api/import/' }, '/api/sales/guests') === 'http://h:9/api/sales/guests');
+  }
+
+  // --- K. uploadGuestsCsv: JSON {property(UC), scope, csv, source} -> /api/sales/guests
+  {
+    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, inserted: 3 }) }]);
+    const csvText = 'Reservation,Name\n123,Jane Doe\n';
+    const res = await uploadGuestsCsv({ property: 'bkDU', csv: csvText, scope: 'MTD', source: 'vhp:arrival-guest', cfg: cfgFor(s.port) });
+    const r0 = s.record[0];
+    const body = JSON.parse(r0.body);
+    check('K: returns ok', res.ok === true);
+    check('K: POSTs to /api/sales/guests', r0.path === '/api/sales/guests');
+    check('K: Bearer auth sent', r0.auth === 'Bearer test-token');
+    check('K: content-type application/json', /application\/json/.test(r0.ctype));
+    check('K: property upper-cased (BKDU)', body.property === 'BKDU');
+    check('K: scope MTD', body.scope === 'MTD');
+    check('K: source passed through', body.source === 'vhp:arrival-guest');
+    check('K: csv sent verbatim', body.csv === csvText);
+    s.close();
+  }
+
+  // --- L. postAnalyticsArrivals: JSON {property, csv, source} with NO scope -> /api/analytics/arrivals
+  {
+    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true }) }]);
+    const csvText = 'Reservation,Name\n9,Guest X\n';
+    const res = await postAnalyticsArrivals({ property: 'BKV', csv: csvText, cfg: cfgFor(s.port) });
+    const r0 = s.record[0];
+    const body = JSON.parse(r0.body);
+    check('L: returns ok', res.ok === true);
+    check('L: POSTs to /api/analytics/arrivals', r0.path === '/api/analytics/arrivals');
+    check('L: property', body.property === 'BKV');
+    check('L: NO scope field (analytics is scopeless)', !('scope' in body));
+    check('L: default source vhp:arrival-guest', body.source === 'vhp:arrival-guest');
+    check('L: csv sent verbatim', body.csv === csvText);
+    s.close();
+  }
+
+  // --- M. guests JSON retries a 503 then succeeds (exercises postJsonWithRetries on this path)
+  {
+    const s = await startServer([{ status: 503, body: 'down' }, { status: 200, body: JSON.stringify({ ok: true, inserted: 1 }) }]);
+    const res = await uploadGuestsCsv({ property: 'BKDS', csv: 'x', cfg: cfgFor(s.port) });
+    check('M: succeeds after a 503 retry', res.ok === true);
+    check('M: made exactly 2 attempts', s.record.length === 2);
+    s.close();
+  }
+
+  // --- N. guests/analytics refuse with no token (no request made) — same guard as the import path
+  {
+    const s = await startServer([]);
+    let g = null, a = null;
+    try { await uploadGuestsCsv({ property: 'BKDU', csv: 'x', cfg: cfgFor(s.port, { token: '' }) }); } catch (e) { g = e; }
+    try { await postAnalyticsArrivals({ property: 'BKDU', csv: 'x', cfg: cfgFor(s.port, { token: '' }) }); } catch (e) { a = e; }
+    check('N: guests refuses with no token', g instanceof UploadError);
+    check('N: analytics refuses with no token', a instanceof UploadError);
+    check('N: no request made without a token', s.record.length === 0);
     s.close();
   }
 
