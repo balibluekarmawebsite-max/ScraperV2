@@ -35,6 +35,11 @@ function pickCsvIndex(labels) {
 function classifyToolbarButton(meta) {
   const s = `${meta.icon} ${meta.cls} ${meta.title} ${meta.text}`.toLowerCase();
   const has = (...words) => words.some((w) => s.includes(w));
+  // Top app-bar icons (global search, notifications, app launcher, home, account) precede
+  // the table in document order too, but are NEVER the report's export button — tag them
+  // 'nav' so the fallback can't wander up into the header. Seen live on Arrival Guest:
+  // mdi-magnify, mdi-bell, mdi-apps as buttons 0-2 before the report toolbar.
+  if (has('magnify', 'mdi-bell', 'mdi-apps', 'notification', 'mdi-home', 'account', 'mdi-cog', 'mdi-menu', 'logout')) return 'nav';
   if (has('print', 'csv', 'export', 'download', 'save_alt', 'file_download')) return 'print';
   if (has('refresh', 'sync', 'autorenew', 'cached', 'replay', 'reload')) return 'refresh';
   if (has('visibility', 'remove_red_eye', 'preview', 'pageview', 'eye')) return 'preview';
@@ -82,10 +87,21 @@ async function clickExportCsv(page, log = () => {}) {
     let m = { icon: '', cls: '', title: '', text: '' };
     try {
       m = await buttons.nth(i).evaluate((el) => {
-        const ic = el.querySelector('i, .q-icon, svg, [class*="icon"]');
+        const ic = el.querySelector('i, .q-icon, svg, use, img, [class*="icon"]');
+        const img = el.querySelector('img');
+        const use = el.querySelector('use');
+        const svgTitle = el.querySelector('svg title');
+        // Fold any <img> alt/src, <use> href and <svg><title> into cls so image-icon
+        // buttons (e.g. VHP's "LnL" print plugin, whose <i> carries no glyph text) can
+        // still be classified by name instead of coming back as an unreadable "?".
+        const extra = [
+          img && (img.getAttribute('alt') || ''), img && (img.getAttribute('src') || ''),
+          use && (use.getAttribute('href') || use.getAttribute('xlink:href') || ''),
+          svgTitle && (svgTitle.textContent || ''),
+        ].filter(Boolean).join(' ');
         return {
           icon: ((ic && ic.textContent) || '').replace(/\s+/g, ' ').trim(),
-          cls: ((ic && ic.getAttribute('class')) || '').trim(),
+          cls: (((ic && ic.getAttribute('class')) || '') + ' ' + extra).replace(/\s+/g, ' ').trim(),
           title: (el.getAttribute('title') || el.getAttribute('aria-label') || '').trim(),
           text: (el.textContent || '').replace(/\s+/g, ' ').trim(),
         };
