@@ -43,16 +43,20 @@ function classifyToolbarButton(meta) {
 
 // Wait up to 3s for the floating Quasar menu to animate in and return its rows.
 // Quasar teleports .q-menu to <body> only while a menu is open, so '.q-menu .q-item'
-// is exactly the currently-open menu. Returns a locator (count 0 if nothing opened).
+// is exactly the currently-open menu. Falls back to menuitem roles and any VISIBLE
+// .q-item (mirrors the Python scraper's _MENU_ITEM_XPATHS), in case a VHP menu renders
+// its rows in a different container. Returns a locator (count 0 if nothing opened).
 async function openMenuItems(page) {
+  const selectors = ['.q-menu .q-item', '.q-menu [role="menuitem"]', '.q-item:visible'];
   const end = Date.now() + 3000;
-  let loc = page.locator('.q-menu .q-item');
   while (Date.now() < end) {
-    if (await loc.count()) return loc;
+    for (const sel of selectors) {
+      const loc = page.locator(sel);
+      if (await loc.count()) return loc;
+    }
     await page.waitForTimeout(200);
-    loc = page.locator('.q-menu .q-item');
   }
-  return loc;
+  return page.locator('.q-menu .q-item');
 }
 
 // Open VHP's printer menu and click the CSV export row. On the 4-icon Arrival Guest

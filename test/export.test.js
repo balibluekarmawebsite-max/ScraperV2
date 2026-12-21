@@ -24,6 +24,13 @@ eq('no CSV row -> -1', pickCsvIndex(['Print', 'Print PDF']), -1);
 eq('empty menu -> -1', pickCsvIndex([]), -1);
 eq('blanks are tolerated', pickCsvIndex(['', null, 'Export CSV']), 2);
 
+// The REAL Arrival Guest print menu (confirmed by screenshot 2026-12-21): five rows,
+// only "Export to CSV" is the CSV export. The four "Print*" rows must never win — in
+// particular the PRINT+CSV rule must NOT fire here (no single row has both words).
+eq('Arrival Guest menu -> "Export to CSV" (row 2)',
+  pickCsvIndex(['Print', 'Print Option', 'Export to CSV', 'Print With Detail Remark', 'Print With Reservation Member Remark Only']),
+  2);
+
 // readCsvText — the PII-safe read for the guest CSV (mirrors the Python _read_text):
 // strip VHP's UTF-8 BOM, keep clean UTF-8, and fall back to latin1 on an invalid byte so a
 // guest name is never mangled into U+FFFD. File-based, so it uses a throwaway temp dir.
