@@ -200,6 +200,19 @@ const cfgFor = (port, over = {}) => Object.assign({ url: `http://127.0.0.1:${por
     s.close();
   }
 
+  // --- O. a 409 (dashboard period marked FINAL / locked) throws UploadError{status:409}
+  //        and is NOT retried, so run.js's sales branch can detect it and treat it as
+  //        accepted-but-locked instead of failing the backfill.
+  {
+    const s = await startServer([{ status: 409, body: JSON.stringify({ error: 'This report period is marked FINAL and is locked for editing.' }) }]);
+    let threw = null;
+    try { await uploadGuestsCsv({ property: 'BKDS', csv: 'x', cfg: cfgFor(s.port) }); } catch (e) { threw = e; }
+    check('O: 409 throws UploadError', threw instanceof UploadError);
+    check('O: 409 status preserved (so run.js can detect locked)', threw && threw.status === 409);
+    check('O: 409 is NOT retried (1 request)', s.record.length === 1);
+    s.close();
+  }
+
   fs.rmSync(tmp, { recursive: true, force: true });
   if (failed === 0) { console.log('\n✅ UPLOADER TESTS PASSED'); process.exit(0); }
   console.log(`\n❌ UPLOADER TESTS FAILED (${failed})`); process.exit(1);

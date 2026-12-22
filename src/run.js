@@ -100,14 +100,22 @@ async function pushToDashboard(hotel, report, file) {
     const scope = report.sales.scope || 'MTD';
     const source = report.sales.source || `vhp:${report.key}`;
     const out = {};
-    process.stdout.write(`  ↑ uploading ${hotel.code} -> ${hotel.property} (sales:guests ${scope}) ... `);
-    try { await uploadGuestsCsv({ property: hotel.property, csv, scope, source, cfg }); console.log('✅ ok'); out.guests = { ok: true }; }
-    catch (e) { console.log(`❌ ${e.message}`); out.guests = { ok: false, reason: e.message }; }
-    process.stdout.write(`  ↑ uploading ${hotel.code} -> ${hotel.property} (analytics:arrivals) ... `);
-    try { await postAnalyticsArrivals({ property: hotel.property, csv, source, cfg }); console.log('✅ ok'); out.analytics = { ok: true }; }
-    catch (e) { console.log(`❌ ${e.message}`); out.analytics = { ok: false, reason: e.message }; }
+    // Post one endpoint. A 409 means the dashboard has that period marked FINAL / locked
+    // for editing — a business rule, not a scraper fault — so we treat it as accepted (the
+    // other endpoint may still take it) and never retry it, instead of failing the backfill.
+    const postOne = async (label, fn) => {
+      process.stdout.write(`  ↑ uploading ${hotel.code} -> ${hotel.property} (${label}) ... `);
+      try { await fn(); console.log('✅ ok'); return { ok: true }; }
+      catch (e) {
+        if (e && e.status === 409) { console.log('🔒 period locked (FINAL) — left as-is'); return { ok: true, locked: true }; }
+        console.log(`❌ ${e.message}`); return { ok: false, reason: e.message };
+      }
+    };
+    out.guests = await postOne(`sales:guests ${scope}`, () => uploadGuestsCsv({ property: hotel.property, csv, scope, source, cfg }));
+    out.analytics = await postOne('analytics:arrivals', () => postAnalyticsArrivals({ property: hotel.property, csv, source, cfg }));
+    const mark = (r) => (r.ok ? (r.locked ? 'locked' : 'ok') : r.reason);
     const ok = !!(out.guests.ok && out.analytics.ok);
-    const reason = ok ? null : `guests:${out.guests.ok ? 'ok' : out.guests.reason}; analytics:${out.analytics.ok ? 'ok' : out.analytics.reason}`;
+    const reason = ok ? null : `guests:${mark(out.guests)}; analytics:${mark(out.analytics)}`;
     return { ok, reason, guests: out.guests, analytics: out.analytics };
   }
 
