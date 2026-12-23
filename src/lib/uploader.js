@@ -353,5 +353,6 @@ module.exports = {
   uploadDailyJson,
   uploadGuestsCsv,
   postAnalyticsArrivals,
+  postJsonWithRetries,
   DEFAULT_URL,
 };

@@ -6,6 +6,7 @@ node_modules/
 *.env
 config/credentials.js
 config/dashboard.js
+config/finance.js
 import_token.txt
 .import_token
 

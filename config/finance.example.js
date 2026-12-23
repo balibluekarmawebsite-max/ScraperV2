@@ -1,0 +1,54 @@
+// Finance dashboard config — TEMPLATE.
+//
+//   copy config\finance.example.js  config\finance.js
+//
+// config/finance.js is git-ignored (it holds your finance API token) — it never leaves your PC.
+// This is a SEPARATE system from the Sales Dashboard (config/dashboard.js).
+module.exports = {
+  // The finance dashboard's ingest endpoint — used VERBATIM (we POST here, and GET the same
+  // URL + ?property=&statement=&year=&month= to verify). A URL that already has a path is
+  // used as-is (e.g. a Supabase function URL like
+  // https://<ref>.supabase.co/functions/v1/ingest); only a bare origin gets
+  // /api/finance/statements appended. Ask your finance dashboard agent for it.
+  url: 'https://your-finance-dashboard.example.com/functions/v1/ingest',
+
+  // Bearer token for the finance API. Three ways (first one wins):
+  //   1. paste it here as `token`;
+  //   2. leave token '' and set the FINANCE_IMPORT_TOKEN environment variable;
+  //   3. leave token '' and point `tokenFile` at a file that holds it (one line).
+  token: '',
+  // tokenFile: 'C:\\vhp-scraper\\finance_token.txt',
+
+  timeout: 180000,
+  retryBackoffs: [2000, 4000, 8000, 16000], // retried only on network / 429 / 5xx
+  currency: 'IDR',
+  source: 'vhp:gl:financial-statement',
+
+  // The vendor Google Sheet behind each property's statement, taken from the VHP
+  // "Financial Statement" dialog (the File Name cell's docs.google.com link).
+  //
+  // ⚠️  SECURITY: these sheets are UNLISTED ("anyone with the link"), so a sheet id IS read
+  //     access to that statement. NEVER put real ids in config/finance.example.js or any
+  //     committed file — only here in config/finance.js (git-ignored). Fill the ids below.
+  //
+  //   tab = the consolidated tab to export (e.g. "CONSILIDATION (IDR)" for P&L).
+  //   Leave tab null to export the sheet's FIRST tab (or set gid instead).
+  // Get each property's sheet ids by running, e.g.:  node src/inspect-financial.js bkvillage
+  sheets: {
+    BKV: {
+      pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
+      balance_sheet: { id: '', tab: null },
+      cash_flow:     { id: '', tab: null },
+    },
+    BKDU: {
+      pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
+      balance_sheet: { id: '', tab: null },
+      cash_flow:     { id: '', tab: null },
+    },
+    BKDS: {
+      pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
+      balance_sheet: { id: '', tab: null },
+      cash_flow:     { id: '', tab: null },
+    },
+  },
+};
