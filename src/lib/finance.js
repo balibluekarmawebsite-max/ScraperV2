@@ -12,6 +12,13 @@ const { postJsonWithRetries, UploadError } = require('./uploader');
 
 const STATEMENTS = ['pnl', 'balance_sheet', 'cash_flow'];
 
+// Balance Sheet is posted tab-by-tab: the dashboard routes each tab to a different table
+// (BS-Rp -> bs_lines, "Sched A.N" -> bs_schedule_items, Macro -> bs_accounts). This is the
+// standard VHP vendor layout: the consolidated statement, 23 supporting schedules, and the
+// COA ledger. BS-US$ is omitted by default (IDR only); add it per-property with a `tabs`
+// override in config/finance.js if a property reports USD.
+const BALANCE_SHEET_TABS = ['BS-Rp', ...Array.from({ length: 23 }, (_, i) => `Sched A.${i + 1}`), 'Macro'];
+
 // Load config/finance.js (git-ignored) if present, else fall back to env.
 // Token precedence: config.token -> FINANCE_IMPORT_TOKEN env -> config.tokenFile contents.
 function loadFinanceConfig() {
@@ -62,7 +69,7 @@ function resolveSheet(cfg, property, statement) {
   if (!byProp) return null;
   const s = byProp[statement];
   if (!s) return null;
-  return { id: s.id || s.sheetId || null, tab: s.tab || null, gid: s.gid != null ? s.gid : null };
+  return { id: s.id || s.sheetId || null, tab: s.tab || null, tabs: Array.isArray(s.tabs) ? s.tabs : null, gid: s.gid != null ? s.gid : null };
 }
 
 // POST one statement's raw CSV to the finance dashboard.
@@ -108,4 +115,4 @@ async function verifyFinanceStatement({ property, statement, year, month, cfg })
   } finally { clearTimeout(timer); }
 }
 
-module.exports = { STATEMENTS, loadFinanceConfig, financeUrl, verifyUrl, resolveSheet, postFinanceStatement, verifyFinanceStatement };
+module.exports = { STATEMENTS, BALANCE_SHEET_TABS, loadFinanceConfig, financeUrl, verifyUrl, resolveSheet, postFinanceStatement, verifyFinanceStatement };

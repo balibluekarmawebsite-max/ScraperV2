@@ -31,23 +31,28 @@ module.exports = {
   //     access to that statement. NEVER put real ids in config/finance.example.js or any
   //     committed file — only here in config/finance.js (git-ignored). Fill the ids below.
   //
-  //   tab = the consolidated tab to export (P&L: "CONSILIDATION (IDR)"; Balance Sheet: "BS-Rp").
+  //   tab = the consolidated tab to export (P&L: "CONSILIDATION (IDR)").
   //   Leave tab null to export the sheet's FIRST tab (or set gid instead).
+  //
+  //   Balance Sheet is special: it's posted TAB BY TAB (the dashboard routes each tab to its
+  //   own table), so you don't set a tab — the feed posts the standard set automatically:
+  //   BS-Rp + the 23 "Sched A.N" schedules + Macro. Override with tabs:['BS-Rp', ...] only to
+  //   change that set (e.g. to add 'BS-US$' for a property that reports USD).
   // Get each property's sheet ids by running, e.g.:  node src/inspect-financial.js bkvillage
   sheets: {
     BKV: {
       pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
-      balance_sheet: { id: '', tab: 'BS-Rp' },
+      balance_sheet: { id: '' },  // fans out to BS-Rp + 23 schedules + Macro automatically
       cash_flow:     { id: '', tab: null },
     },
     BKDU: {
       pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
-      balance_sheet: { id: '', tab: 'BS-Rp' },
+      balance_sheet: { id: '' },  // fans out to BS-Rp + 23 schedules + Macro automatically
       cash_flow:     { id: '', tab: null },
     },
     BKDS: {
       pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
-      balance_sheet: { id: '', tab: 'BS-Rp' },
+      balance_sheet: { id: '' },  // fans out to BS-Rp + 23 schedules + Macro automatically
       cash_flow:     { id: '', tab: null },
     },
   },

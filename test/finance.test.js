@@ -4,7 +4,7 @@
 // 409-locked propagation, URL derivation, sheet resolution, and period extraction.
 // Part of `npm test`.
 const http = require('http');
-const { postFinanceStatement, financeUrl, verifyUrl, verifyFinanceStatement, resolveSheet, UploadError } = (() => {
+const { postFinanceStatement, financeUrl, verifyUrl, verifyFinanceStatement, resolveSheet, BALANCE_SHEET_TABS, UploadError } = (() => {
   const f = require('../src/lib/finance');
   const { UploadError: UE } = require('../src/lib/uploader');
   return { ...f, UploadError: UE };
@@ -100,7 +100,7 @@ const SAMPLE_CSV = '""," INCOME STATEMENT CONSOLIDATION  Accounting Period: NOVE
   // --- F. resolveSheet from config.sheets (by property code, case-insensitive)
   {
     const cfg = { sheets: { BKV: { pnl: { id: 'SID', tab: 'CONSILIDATION (IDR)' } } } };
-    check('F: resolves configured sheet', JSON.stringify(resolveSheet(cfg, 'BKV', 'pnl')) === JSON.stringify({ id: 'SID', tab: 'CONSILIDATION (IDR)', gid: null }));
+    check('F: resolves configured sheet', JSON.stringify(resolveSheet(cfg, 'BKV', 'pnl')) === JSON.stringify({ id: 'SID', tab: 'CONSILIDATION (IDR)', tabs: null, gid: null }));
     check('F: unknown statement -> null', resolveSheet(cfg, 'BKV', 'cash_flow') === null);
     check('F: unknown property -> null', resolveSheet(cfg, 'BKDU', 'pnl') === null);
   }
@@ -128,6 +128,31 @@ const SAMPLE_CSV = '""," INCOME STATEMENT CONSOLIDATION  Accounting Period: NOVE
     const s = await startServer([{ status: 404, body: JSON.stringify({ error: 'not found' }) }]);
     const v = await verifyFinanceStatement({ property: 'BKV', statement: 'pnl', year: 2020, month: 1, cfg: cfgFor(s.port) });
     check('H: non-2xx -> ok:false (no throw)', v.ok === false && v.status === 404);
+    s.close();
+  }
+
+  // --- I. Balance Sheet standard tab set (the feed fans out one POST per tab)
+  {
+    check('I: BS tabs start with BS-Rp', BALANCE_SHEET_TABS[0] === 'BS-Rp');
+    check('I: BS tabs end with Macro', BALANCE_SHEET_TABS[BALANCE_SHEET_TABS.length - 1] === 'Macro');
+    check('I: BS tabs have 23 schedules', BALANCE_SHEET_TABS.filter((t) => /^Sched A\.\d+$/.test(t)).length === 23);
+    check('I: BS tabs count = 25', BALANCE_SHEET_TABS.length === 25);
+    check('I: BS tabs include Sched A.23', BALANCE_SHEET_TABS.includes('Sched A.23'));
+    check('I: BS-US$ omitted by default', !BALANCE_SHEET_TABS.includes('BS-US$'));
+  }
+
+  // --- J. a balance_sheet POST carries its tab verbatim (dashboard routes by tab)
+  {
+    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, tab: 'Sched A.1', schedule: 'A.1', rows: 20 }) }]);
+    const res = await postFinanceStatement({
+      csv: SAMPLE_CSV,
+      meta: { property: 'BKV', statement: 'balance_sheet', tab: 'Sched A.1', sheetId: 'ABC' },
+      cfg: cfgFor(s.port),
+    });
+    const body = JSON.parse(s.record[0].body);
+    check('J: statement is balance_sheet', body.statement === 'balance_sheet');
+    check('J: schedule tab carried verbatim', body.tab === 'Sched A.1');
+    check('J: dashboard rows + schedule echoed', res.rows === 20 && res.schedule === 'A.1');
     s.close();
   }
 

@@ -11,6 +11,11 @@
 //   node src/finance.js --verify --hotels=bkvillage      # GET the dashboard's record (handshake)
 //   node src/finance.js --sheet=<id> --tab="CONSILIDATION (IDR)" --property=BKV --statement=pnl --dry
 //
+// Balance Sheet fans out across tabs — each is one POST (statement:"balance_sheet", that tab's
+// raw CSV) and the dashboard routes it (BS-Rp -> lines, "Sched A.N" -> schedules, Macro ->
+// accounts). The standard set (BS-Rp + 23 schedules + Macro) is used automatically; limit it
+// with --tabs=BS-Rp,"Sched A.1" or a `tabs:[...]` override in config/finance.js.
+//
 // Needs config/finance.js (copy from config/finance.example.js) to POST/verify. --dry works without it.
 
 const fs = require('fs');
@@ -18,7 +23,7 @@ const path = require('path');
 const hotels = require('../config/hotels');
 const { OUTPUT_DIR } = require('./lib/browser');
 const { fetchSheetCsv, extractAccountingPeriod, sheetId } = require('./lib/sheets');
-const { loadFinanceConfig, resolveSheet, postFinanceStatement, verifyFinanceStatement, STATEMENTS } = require('./lib/finance');
+const { loadFinanceConfig, resolveSheet, postFinanceStatement, verifyFinanceStatement, STATEMENTS, BALANCE_SHEET_TABS } = require('./lib/finance');
 
 const ARGS = process.argv.slice(2);
 const has = (name) => ARGS.includes(`--${name}`);
@@ -56,13 +61,21 @@ function buildWorkList(cfg) {
   }
   const props = list('hotels') ? list('hotels').map(toProperty) : Object.keys(cfg.sheets || {});
   const statements = list('statements') || ['pnl', 'balance_sheet'];
+  const tabsOverride = list('tabs'); // --tabs=BS-Rp,"Sched A.1" limits the balance_sheet tabs
   const work = [];
   for (const property of props) {
     for (const statement of statements) {
       if (!STATEMENTS.includes(statement)) { console.log(`  ⚠️  unknown statement "${statement}" — skipping`); continue; }
       const s = resolveSheet(cfg, property, statement);
       if (!s || !s.id) { console.log(`  ⚠️  ${property}/${statement}: no sheet id in config/finance.js — skipping`); continue; }
-      work.push({ property, statement, id: s.id, tab: s.tab, gid: s.gid });
+      // Balance Sheet is posted tab-by-tab (the dashboard routes each tab to its own table).
+      // Verify is keyed by period only, so don't fan out there — one item is enough.
+      if (statement === 'balance_sheet' && !VERIFY) {
+        const tabs = tabsOverride || s.tabs || BALANCE_SHEET_TABS;
+        for (const tab of tabs) work.push({ property, statement, id: s.id, tab, gid: null });
+      } else {
+        work.push({ property, statement, id: s.id, tab: s.tab || (statement === 'balance_sheet' ? 'BS-Rp' : null), gid: s.gid });
+      }
     }
   }
   return work;
@@ -114,7 +127,9 @@ async function main() {
     if (SAVE) {
       fs.mkdirSync(OUTPUT_DIR, { recursive: true });
       const tag = period ? `${period.year}-${String(period.month || 0).padStart(2, '0')}` : 'latest';
-      const dest = path.join(OUTPUT_DIR, `finance-${w.property}-${w.statement}-${tag}.csv`);
+      // Balance Sheet writes one file per tab, so include the tab to avoid collisions.
+      const tabSlug = (w.statement === 'balance_sheet' && w.tab) ? `-${w.tab.replace(/[^A-Za-z0-9.]+/g, '_')}` : '';
+      const dest = path.join(OUTPUT_DIR, `finance-${w.property}-${w.statement}${tabSlug}-${tag}.csv`);
       fs.writeFileSync(dest, fetched.csv);
       console.log(`  💾 saved -> ${dest}`);
     }
@@ -125,8 +140,9 @@ async function main() {
     try {
       process.stdout.write('  ↑ posting to finance dashboard … ');
       const res = await postFinanceStatement({ csv: fetched.csv, meta, cfg });
-      console.log(`✅ ok (HTTP ${res._status})`);
-      results.push({ ...w, ok: true, stage: 'posted', bytes: fetched.bytes, period, status: res._status });
+      const stored = [res.rows != null ? `${res.rows} rows` : null, res.schedule ? `schedule ${res.schedule}` : null].filter(Boolean).join(', ');
+      console.log(`✅ ok (HTTP ${res._status})${stored ? ` — ${stored}` : ''}`);
+      results.push({ ...w, ok: true, stage: 'posted', bytes: fetched.bytes, period, status: res._status, rows: res.rows });
     } catch (e) {
       if (e && e.status === 409) { console.log('🔒 period locked (FINAL) — left as-is'); results.push({ ...w, ok: true, stage: 'locked', period }); }
       else { console.log(`❌ ${e.message}`); results.push({ ...w, ok: false, stage: 'post', reason: e.message, period }); }
