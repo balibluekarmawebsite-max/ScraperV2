@@ -31,23 +31,23 @@ module.exports = {
   //     access to that statement. NEVER put real ids in config/finance.example.js or any
   //     committed file — only here in config/finance.js (git-ignored). Fill the ids below.
   //
-  //   tab = the consolidated tab to export (e.g. "CONSILIDATION (IDR)" for P&L).
+  //   tab = the consolidated tab to export (P&L: "CONSILIDATION (IDR)"; Balance Sheet: "BS-Rp").
   //   Leave tab null to export the sheet's FIRST tab (or set gid instead).
   // Get each property's sheet ids by running, e.g.:  node src/inspect-financial.js bkvillage
   sheets: {
     BKV: {
       pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
-      balance_sheet: { id: '', tab: null },
+      balance_sheet: { id: '', tab: 'BS-Rp' },
       cash_flow:     { id: '', tab: null },
     },
     BKDU: {
       pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
-      balance_sheet: { id: '', tab: null },
+      balance_sheet: { id: '', tab: 'BS-Rp' },
       cash_flow:     { id: '', tab: null },
     },
     BKDS: {
       pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
-      balance_sheet: { id: '', tab: null },
+      balance_sheet: { id: '', tab: 'BS-Rp' },
       cash_flow:     { id: '', tab: null },
     },
   },

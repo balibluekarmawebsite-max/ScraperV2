@@ -4,8 +4,8 @@
 // parses them. No browser, no Google login: the sheets are UNLISTED (anyone-with-link).
 //
 // Usage (run from the ScraperV2 folder):
-//   node src/finance.js                                  # all configured properties, P&L
-//   node src/finance.js --hotels=bkvillage               # one property
+//   node src/finance.js                                  # all properties, P&L + Balance Sheet
+//   node src/finance.js --hotels=bkvillage               # one property (P&L + Balance Sheet)
 //   node src/finance.js --statements=pnl,balance_sheet   # choose statements
 //   node src/finance.js --dry --save                     # fetch + save, DON'T post (test)
 //   node src/finance.js --verify --hotels=bkvillage      # GET the dashboard's record (handshake)
@@ -55,7 +55,7 @@ function buildWorkList(cfg) {
     }];
   }
   const props = list('hotels') ? list('hotels').map(toProperty) : Object.keys(cfg.sheets || {});
-  const statements = list('statements') || ['pnl'];
+  const statements = list('statements') || ['pnl', 'balance_sheet'];
   const work = [];
   for (const property of props) {
     for (const statement of statements) {
