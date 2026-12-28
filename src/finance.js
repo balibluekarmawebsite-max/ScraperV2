@@ -16,6 +16,9 @@
 // accounts). The standard set (BS-Rp + 23 schedules + Macro) is used automatically; limit it
 // with --tabs=BS-Rp,"Sched A.1" or a `tabs:[...]` override in config/finance.js.
 //
+// Cash Flow posts the single consolidated "CASH FLOW" tab automatically (NOT the workbook's
+// first tab, which is a raw MACRO/COA ledger). No config `tab` is needed for cash_flow.
+//
 // Needs config/finance.js (copy from config/finance.example.js) to POST/verify. --dry works without it.
 
 const fs = require('fs');
@@ -23,7 +26,7 @@ const path = require('path');
 const hotels = require('../config/hotels');
 const { OUTPUT_DIR } = require('./lib/browser');
 const { fetchSheetCsv, extractAccountingPeriod, sheetId } = require('./lib/sheets');
-const { loadFinanceConfig, resolveSheet, postFinanceStatement, verifyFinanceStatement, STATEMENTS, BALANCE_SHEET_TABS } = require('./lib/finance');
+const { loadFinanceConfig, resolveSheet, postFinanceStatement, verifyFinanceStatement, STATEMENTS, BALANCE_SHEET_TABS, CASH_FLOW_TAB } = require('./lib/finance');
 
 const ARGS = process.argv.slice(2);
 const has = (name) => ARGS.includes(`--${name}`);
@@ -74,7 +77,8 @@ function buildWorkList(cfg) {
         const tabs = tabsOverride || s.tabs || BALANCE_SHEET_TABS;
         for (const tab of tabs) work.push({ property, statement, id: s.id, tab, gid: null });
       } else {
-        work.push({ property, statement, id: s.id, tab: s.tab || (statement === 'balance_sheet' ? 'BS-Rp' : null), gid: s.gid });
+        const defaultTab = statement === 'cash_flow' ? CASH_FLOW_TAB : (statement === 'balance_sheet' ? 'BS-Rp' : null);
+        work.push({ property, statement, id: s.id, tab: s.tab || defaultTab, gid: s.gid });
       }
     }
   }

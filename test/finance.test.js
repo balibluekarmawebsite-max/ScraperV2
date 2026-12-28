@@ -4,7 +4,7 @@
 // 409-locked propagation, URL derivation, sheet resolution, and period extraction.
 // Part of `npm test`.
 const http = require('http');
-const { postFinanceStatement, financeUrl, verifyUrl, verifyFinanceStatement, resolveSheet, BALANCE_SHEET_TABS, UploadError } = (() => {
+const { postFinanceStatement, financeUrl, verifyUrl, verifyFinanceStatement, resolveSheet, BALANCE_SHEET_TABS, CASH_FLOW_TAB, UploadError } = (() => {
   const f = require('../src/lib/finance');
   const { UploadError: UE } = require('../src/lib/uploader');
   return { ...f, UploadError: UE };
@@ -153,6 +153,22 @@ const SAMPLE_CSV = '""," INCOME STATEMENT CONSOLIDATION  Accounting Period: NOVE
     check('J: statement is balance_sheet', body.statement === 'balance_sheet');
     check('J: schedule tab carried verbatim', body.tab === 'Sched A.1');
     check('J: dashboard rows + schedule echoed', res.rows === 20 && res.schedule === 'A.1');
+    s.close();
+  }
+
+  // --- K. Cash Flow posts the single "CASH FLOW" tab, verbatim, and echoes reconciles
+  {
+    check('K: CASH_FLOW_TAB is "CASH FLOW"', CASH_FLOW_TAB === 'CASH FLOW');
+    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, rows: 63, reconciles: true }) }]);
+    const res = await postFinanceStatement({
+      csv: SAMPLE_CSV,
+      meta: { property: 'BKV', statement: 'cash_flow', tab: CASH_FLOW_TAB, sheetId: 'ABC' },
+      cfg: cfgFor(s.port),
+    });
+    const body = JSON.parse(s.record[0].body);
+    check('K: statement is cash_flow', body.statement === 'cash_flow');
+    check('K: tab is "CASH FLOW" verbatim', body.tab === 'CASH FLOW');
+    check('K: dashboard rows + reconciles echoed', res.rows === 63 && res.reconciles === true);
     s.close();
   }
 

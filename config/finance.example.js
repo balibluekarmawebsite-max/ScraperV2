@@ -38,22 +38,26 @@ module.exports = {
   //   own table), so you don't set a tab — the feed posts the standard set automatically:
   //   BS-Rp + the 23 "Sched A.N" schedules + Macro. Override with tabs:['BS-Rp', ...] only to
   //   change that set (e.g. to add 'BS-US$' for a property that reports USD).
+  //
+  //   Cash Flow posts the single "CASH FLOW" tab automatically (NOT the workbook's first tab,
+  //   which is a raw MACRO ledger) — just give the id; a `tab` override is only for an oddly
+  //   named sheet.
   // Get each property's sheet ids by running, e.g.:  node src/inspect-financial.js bkvillage
   sheets: {
     BKV: {
       pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
       balance_sheet: { id: '' },  // fans out to BS-Rp + 23 schedules + Macro automatically
-      cash_flow:     { id: '', tab: null },
+      cash_flow:     { id: '' },  // posts the "CASH FLOW" tab automatically
     },
     BKDU: {
       pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
       balance_sheet: { id: '' },  // fans out to BS-Rp + 23 schedules + Macro automatically
-      cash_flow:     { id: '', tab: null },
+      cash_flow:     { id: '' },  // posts the "CASH FLOW" tab automatically
     },
     BKDS: {
       pnl:           { id: '', tab: 'CONSILIDATION (IDR)' },
       balance_sheet: { id: '' },  // fans out to BS-Rp + 23 schedules + Macro automatically
-      cash_flow:     { id: '', tab: null },
+      cash_flow:     { id: '' },  // posts the "CASH FLOW" tab automatically
     },
   },
 };

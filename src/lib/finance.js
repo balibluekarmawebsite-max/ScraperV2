@@ -19,6 +19,11 @@ const STATEMENTS = ['pnl', 'balance_sheet', 'cash_flow'];
 // override in config/finance.js if a property reports USD.
 const BALANCE_SHEET_TABS = ['BS-Rp', ...Array.from({ length: 23 }, (_, i) => `Sched A.${i + 1}`), 'Macro'];
 
+// Cash Flow posts ONE consolidated tab named "CASH FLOW". The workbook's first tab is a raw
+// MACRO/COA ledger that must NOT be posted as the statement, so this is the default tab for
+// cash_flow (a config `tab` overrides it). The dashboard reconciles ending cash to the BS.
+const CASH_FLOW_TAB = 'CASH FLOW';
+
 // Load config/finance.js (git-ignored) if present, else fall back to env.
 // Token precedence: config.token -> FINANCE_IMPORT_TOKEN env -> config.tokenFile contents.
 function loadFinanceConfig() {
@@ -115,4 +120,4 @@ async function verifyFinanceStatement({ property, statement, year, month, cfg })
   } finally { clearTimeout(timer); }
 }
 
-module.exports = { STATEMENTS, BALANCE_SHEET_TABS, loadFinanceConfig, financeUrl, verifyUrl, resolveSheet, postFinanceStatement, verifyFinanceStatement };
+module.exports = { STATEMENTS, BALANCE_SHEET_TABS, CASH_FLOW_TAB, loadFinanceConfig, financeUrl, verifyUrl, resolveSheet, postFinanceStatement, verifyFinanceStatement };
