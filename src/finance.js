@@ -144,9 +144,13 @@ async function main() {
     try {
       process.stdout.write('  ↑ posting to finance dashboard … ');
       const res = await postFinanceStatement({ csv: fetched.csv, meta, cfg });
-      const stored = [res.rows != null ? `${res.rows} rows` : null, res.schedule ? `schedule ${res.schedule}` : null].filter(Boolean).join(', ');
+      const stored = [
+        res.rows != null ? `${res.rows} rows` : null,
+        res.schedule ? `schedule ${res.schedule}` : null,
+        res.reconciles === true ? 'reconciles ✓' : (res.reconciles === false ? 'RECONCILES:FALSE ⚠️' : null),
+      ].filter(Boolean).join(', ');
       console.log(`✅ ok (HTTP ${res._status})${stored ? ` — ${stored}` : ''}`);
-      results.push({ ...w, ok: true, stage: 'posted', bytes: fetched.bytes, period, status: res._status, rows: res.rows });
+      results.push({ ...w, ok: true, stage: 'posted', bytes: fetched.bytes, period, status: res._status, rows: res.rows, reconciles: res.reconciles });
     } catch (e) {
       if (e && e.status === 409) { console.log('🔒 period locked (FINAL) — left as-is'); results.push({ ...w, ok: true, stage: 'locked', period }); }
       else { console.log(`❌ ${e.message}`); results.push({ ...w, ok: false, stage: 'post', reason: e.message, period }); }
@@ -156,6 +160,10 @@ async function main() {
   const ok = results.filter((r) => r.ok).length;
   const failed = results.length - ok;
   console.log(`\n=== done: ${ok} ok, ${failed} failed ===`);
+  const noReconcile = results.filter((r) => r.reconciles === false);
+  if (noReconcile.length) {
+    console.log(`⚠️  ${noReconcile.length} posted but did NOT reconcile — send the finance agent the raw CSV for: ${noReconcile.map((r) => `${r.property}/${r.statement}`).join(', ')}`);
+  }
   if (RESULT_JSON) {
     try { fs.writeFileSync(RESULT_JSON, JSON.stringify({ ok, failed, results }, null, 2)); } catch (_) { /* ignore */ }
   }
