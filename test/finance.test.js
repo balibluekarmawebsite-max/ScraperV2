@@ -35,7 +35,7 @@ const SAMPLE_CSV = '""," INCOME STATEMENT CONSOLIDATION  Accounting Period: NOVE
 (async () => {
   // --- A. success: JSON body, auth, raw csv verbatim, metadata
   {
-    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, rows: 163 }) }]);
+    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, rows: 163, metrics: 13 }) }]);
     const period = extractAccountingPeriod(SAMPLE_CSV);
     const res = await postFinanceStatement({
       csv: SAMPLE_CSV,
@@ -46,6 +46,7 @@ const SAMPLE_CSV = '""," INCOME STATEMENT CONSOLIDATION  Accounting Period: NOVE
     const body = JSON.parse(r0.body);
     check('A: returns ok', res.ok === true);
     check('A: rows echoed', res.rows === 163);
+    check('A: metrics echoed', res.metrics === 13);
     check('A: Bearer auth', r0.auth === 'Bearer test-token');
     check('A: JSON content-type', /application\/json/.test(r0.ctype));
     check('A: posted to /api/finance/statements', r0.path === '/api/finance/statements');

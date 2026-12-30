@@ -146,12 +146,13 @@ async function main() {
       const res = await postFinanceStatement({ csv: fetched.csv, meta, cfg });
       const stored = [
         res.rows != null ? `${res.rows} rows` : null,
+        res.metrics != null ? `${res.metrics} metrics` : null,
         res.sections != null ? `${res.sections} sections` : null,
         res.schedule ? `schedule ${res.schedule}` : null,
         res.reconciles === true ? 'reconciles ✓' : (res.reconciles === false ? 'RECONCILES:FALSE ⚠️' : null),
       ].filter(Boolean).join(', ');
       console.log(`✅ ok (HTTP ${res._status})${stored ? ` — ${stored}` : ''}`);
-      results.push({ ...w, ok: true, stage: 'posted', bytes: fetched.bytes, period, status: res._status, rows: res.rows, sections: res.sections, reconciles: res.reconciles });
+      results.push({ ...w, ok: true, stage: 'posted', bytes: fetched.bytes, period, status: res._status, rows: res.rows, metrics: res.metrics, sections: res.sections, reconciles: res.reconciles });
     } catch (e) {
       if (e && e.status === 409) { console.log('🔒 period locked (FINAL) — left as-is'); results.push({ ...w, ok: true, stage: 'locked', period }); }
       else { console.log(`❌ ${e.message}`); results.push({ ...w, ok: false, stage: 'post', reason: e.message, period }); }
