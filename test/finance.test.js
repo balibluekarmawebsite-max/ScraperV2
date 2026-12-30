@@ -159,7 +159,7 @@ const SAMPLE_CSV = '""," INCOME STATEMENT CONSOLIDATION  Accounting Period: NOVE
   // --- K. Cash Flow posts the single "CASH FLOW" tab, verbatim, and echoes reconciles
   {
     check('K: CASH_FLOW_TAB is "CASH FLOW"', CASH_FLOW_TAB === 'CASH FLOW');
-    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, rows: 63, reconciles: true }) }]);
+    const s = await startServer([{ status: 200, body: JSON.stringify({ ok: true, rows: 63, sections: 3, reconciles: true }) }]);
     const res = await postFinanceStatement({
       csv: SAMPLE_CSV,
       meta: { property: 'BKV', statement: 'cash_flow', tab: CASH_FLOW_TAB, sheetId: 'ABC' },
@@ -168,7 +168,7 @@ const SAMPLE_CSV = '""," INCOME STATEMENT CONSOLIDATION  Accounting Period: NOVE
     const body = JSON.parse(s.record[0].body);
     check('K: statement is cash_flow', body.statement === 'cash_flow');
     check('K: tab is "CASH FLOW" verbatim', body.tab === 'CASH FLOW');
-    check('K: dashboard rows + reconciles echoed', res.rows === 63 && res.reconciles === true);
+    check('K: dashboard rows + sections + reconciles echoed', res.rows === 63 && res.sections === 3 && res.reconciles === true);
     s.close();
   }
 
