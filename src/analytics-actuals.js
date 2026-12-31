@@ -168,7 +168,14 @@ async function postCombo(property, year, months) {
       console.log('\n--- verify GET /api/analytics/actuals ---');
       const bpy = v.body && v.body.byPropertyYear ? v.body.byPropertyYear : null;
       if (bpy) {
-        for (const [k, val] of Object.entries(bpy)) console.log(`  ${k}: months=${val && val.months != null ? val.months : JSON.stringify(val)}`);
+        // byPropertyYear may be an array of { property, year, months } or an object keyed by name.
+        const entries = Array.isArray(bpy)
+          ? bpy.map((e) => [(e && e.property && e.year) ? `${e.property} ${e.year}` : JSON.stringify(e).slice(0, 48), e])
+          : Object.entries(bpy);
+        for (const [k, val] of entries) {
+          const months = (val && val.months != null) ? val.months : (typeof val === 'number' ? val : JSON.stringify(val));
+          console.log(`  ${k}: months=${months}`);
+        }
       } else {
         console.log(`  (HTTP ${v.status}) ${String(JSON.stringify(v.body) || v.text).slice(0, 300)}`);
       }
