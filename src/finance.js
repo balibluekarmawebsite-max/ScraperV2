@@ -20,13 +20,16 @@
 // first tab, which is a raw MACRO/COA ledger). No config `tab` is needed for cash_flow.
 //
 // Needs config/finance.js (copy from config/finance.example.js) to POST/verify. --dry works without it.
+// --export-first --period=YYYY-MM : first drive VHP to set that month + re-export each statement
+//   (verified against the sheet), THEN read + post. Runs on the PC (needs the VHP windows open).
 
 const fs = require('fs');
 const path = require('path');
 const hotels = require('../config/hotels');
-const { OUTPUT_DIR } = require('./lib/browser');
+const { OUTPUT_DIR, connect, cdpAlive } = require('./lib/browser');
 const { fetchSheetCsv, extractAccountingPeriod, sheetId } = require('./lib/sheets');
 const { loadFinanceConfig, resolveSheet, postFinanceStatement, verifyFinanceStatement, STATEMENTS, BALANCE_SHEET_TABS, CASH_FLOW_TAB } = require('./lib/finance');
+const { exportStatement, DEFAULT_POLL_TAB } = require('./lib/vhpFinancialExport');
 
 const ARGS = process.argv.slice(2);
 const has = (name) => ARGS.includes(`--${name}`);
@@ -43,12 +46,22 @@ const YEAR = Number(val('year')) || 0;
 const MONTH = Number(val('month')) || 0;
 const HEAD = Number(val('head')) || 0;
 const RESULT_JSON = val('result-json');
+const EXPORT_FIRST = has('export-first');
+// --period=YYYY-MM is the month we re-export in VHP (export-first); falls back to --year/--month.
+const PERIOD = val('period');
+const periodM = PERIOD ? /^(\d{4})-(\d{1,2})$/.exec(PERIOD) : null;
+const EXP_YEAR = periodM ? Number(periodM[1]) : YEAR;
+const EXP_MONTH = periodM ? Number(periodM[2]) : MONTH;
 
 // hotel code (bkvillage) OR property code (BKV) -> property code
 function toProperty(key) {
   const k = String(key).trim();
   const h = hotels.find((x) => x.code.toLowerCase() === k.toLowerCase() || x.property.toLowerCase() === k.toLowerCase());
   return h ? h.property : k.toUpperCase();
+}
+// property code (BKV) -> hotel object (for its CDP port), used by --export-first.
+function propertyToHotel(property) {
+  return hotels.find((x) => x.property.toLowerCase() === String(property).toLowerCase()) || null;
 }
 
 function buildWorkList(cfg) {
@@ -95,9 +108,62 @@ async function main() {
   console.log(`\n=== finance feed — ${work.length} statement(s)${DRY ? ' [DRY: no upload]' : ''} ===`);
 
   const results = [];
+  const exportFailed = new Set();
+
+  // --export-first: drive VHP to set the period and RE-EXPORT each statement before we read the
+  // sheet, so a pull is self-contained and can never post a stale month. Runs on the PC (needs the
+  // VHP windows + gviz). A failed/unconfirmed export marks that (property, statement) to be skipped
+  // below — we post what the sheet actually shows for the target month, or nothing.
+  if (EXPORT_FIRST) {
+    if (!(EXP_YEAR && EXP_MONTH)) {
+      console.error('--export-first needs a month: pass --period=YYYY-MM (e.g. --period=2026-11)');
+      process.exit(2);
+    }
+    const pairs = [];
+    const seenPair = new Set();
+    for (const w of work) {
+      const key = `${w.property}/${w.statement}`;
+      if (seenPair.has(key)) continue; // balance_sheet fans out across tabs — export the sheet once
+      seenPair.add(key);
+      pairs.push({ property: w.property, statement: w.statement, id: w.id, key });
+    }
+    const byHotel = new Map(); // connect each VHP window once, export all its statements
+    for (const p of pairs) {
+      const hotel = propertyToHotel(p.property);
+      if (!hotel) { console.log(`  ⚠️  ${p.property}: no hotel/port mapping — skipping its export`); exportFailed.add(p.key); continue; }
+      if (!byHotel.has(hotel.code)) byHotel.set(hotel.code, { hotel, items: [] });
+      byHotel.get(hotel.code).items.push(p);
+    }
+    console.log(`\n--- export-first: set period ${EXP_YEAR}-${String(EXP_MONTH).padStart(2, '0')} + re-export ${pairs.length} statement(s) in VHP ---`);
+    for (const { hotel, items } of byHotel.values()) {
+      if (!(await cdpAlive(hotel.port))) {
+        console.log(`  ❌ ${hotel.code}: no live VHP window on port ${hotel.port} — skipping its exports (won't post stale data)`);
+        for (const it of items) exportFailed.add(it.key);
+        continue;
+      }
+      let page;
+      try { ({ page } = await connect(hotel)); }
+      catch (e) { console.log(`  ❌ ${hotel.code}: connect failed — ${e.message}`); for (const it of items) exportFailed.add(it.key); continue; }
+      for (const it of items) {
+        console.log(`  • ${it.key}: exporting for ${EXP_YEAR}-${String(EXP_MONTH).padStart(2, '0')} …`);
+        try {
+          const res = await exportStatement(page, { statement: it.statement, year: EXP_YEAR, month: EXP_MONTH, sheetId: it.id, pollTab: DEFAULT_POLL_TAB[it.statement] || null });
+          if (res.ok) console.log(`    ✅ ${res.reason}`);
+          else { console.log(`    ❌ ${res.reason}`); exportFailed.add(it.key); }
+        } catch (e) { console.log(`    ❌ ${e.message}`); exportFailed.add(it.key); }
+      }
+    }
+    if (exportFailed.size) console.log(`  ⚠️  ${exportFailed.size} export(s) not confirmed — those statements will be SKIPPED below (no stale posts).`);
+  }
+
   for (const w of work) {
     const sheetUrl = `https://docs.google.com/spreadsheets/d/${w.id}/edit`;
     const label = `${w.property}/${w.statement}`;
+    if (exportFailed.has(label)) {
+      console.log(`\n• ${label}  tab=${w.tab || '(first)'} — ⏭  SKIPPED (export-first did not confirm ${EXP_YEAR}-${String(EXP_MONTH).padStart(2, '0')})`);
+      results.push({ ...w, ok: false, stage: 'export-skip', reason: 'export-first not confirmed' });
+      continue;
+    }
     process.stdout.write(`\n• ${label}  tab=${w.tab || '(first)'}  ${w.id}\n`);
 
     // --verify: GET the dashboard's record for this (property, statement, year, month).
