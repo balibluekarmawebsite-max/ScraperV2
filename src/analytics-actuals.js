@@ -51,7 +51,7 @@ function resolveYears() {
 // is missing) ALL row labels so the real one is visible — then the month table. No PII here (the
 // yearly-forecast CSV is occupancy/revenue aggregates, no guest names).
 function previewExtract(label, res) {
-  console.log(`  🔎 ${label}: matched labels -> ${JSON.stringify(res.labelsFound)}`);
+  console.log(`  🔎 ${label}: matched labels -> ${JSON.stringify(res.labelsFound)}  (revenue blocks merged: ${res.revBlocks})`);
   for (const w of res.warnings) console.log(`     ⚠️  ${w}`);
   if (!res.labelsFound.rnSold || !res.labelsFound.revenue || !res.labelsFound.adr) {
     console.log(`     all row labels seen: ${JSON.stringify(res.allLabels)}`);

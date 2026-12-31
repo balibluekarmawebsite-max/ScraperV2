@@ -24,8 +24,11 @@ function buildCsv({ sold, occ, arr, rev, includeArr = true, total = true }) {
   rows.push(row('Room Occupied', sold));
   rows.push(row('Occupancy (%)', occ));
   if (includeArr) rows.push(row('ARR', arr));
-  rows.push(row('Period', MONTHS.slice()));            // revList block header
-  rows.push(row('Room Revenue', rev));
+  // Two 6-month revList blocks (Jan–Jun, Jul–Dec), exactly as VHP emits them.
+  rows.push(['Period', ...MONTHS.slice(0, 6)]);
+  rows.push(['Room Revenue', ...rev.slice(0, 6)]);
+  rows.push(['Period', ...MONTHS.slice(6)]);
+  rows.push(['Room Revenue', ...rev.slice(6)]);
   return rows.map((r) => r.map(cell).join(',')).join('\r\n');
 }
 
@@ -54,6 +57,10 @@ check('labels: rnSold = "Room Occupied"', res.labelsFound.rnSold === 'Room Occup
 check('labels: occupancy = "Occupancy (%)"', res.labelsFound.occupancy === 'Occupancy (%)');
 check('labels: revenue = "Room Revenue"', res.labelsFound.revenue === 'Room Revenue');
 check('labels: adr = "ARR"', res.labelsFound.adr === 'ARR');
+check('revBlocks counted = 2', res.revBlocks === 2);
+check('Jul revenue filled from the 2nd revList block', byMonth[7] && byMonth[7].revenue === 300000000);
+check('Dec revenue filled from the 2nd revList block', byMonth[12] && byMonth[12].revenue === 300000000);
+check('every extracted month has a numeric revenue (both blocks merged)', res.months.every((m) => typeof m.revenue === 'number'));
 
 // Scenario B — no ADR row at all: adr is omitted and a warning is raised (dashboard derives adr).
 const resNoArr = extractActualsFromCsv(buildCsv({ sold, occ, arr, rev, includeArr: false }));

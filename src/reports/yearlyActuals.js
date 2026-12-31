@@ -78,21 +78,26 @@ function extractActualsFromCsv(csvText) {
   const occRow = findRow(rows, /^occupancy/i);
   const adrRow = findRow(rows, /^a\.?r\.?r\.?\b|^adr\b|average\s*(daily\s*)?(room\s*)?rate|\barr\b/i);
 
-  // Revenue lives in a revList block: a "Period" row (month labels) immediately followed by a
-  // "Room Revenue" row (values). Align revenue to that Period row's own months, not the header.
+  // Revenue lives in revList blocks: each is a "Period" row (month labels) immediately followed by
+  // a "Room Revenue" row (values). VHP splits the year into TWO 6-month blocks (Jan–Jun, Jul–Dec),
+  // so collect revenue from EVERY Room Revenue block, each aligned to its OWN Period row (first
+  // value wins, so a repeated month is never clobbered by a later blank).
   const revByMonth = {};
-  const revIdx = rows.findIndex((r) => /room\s*revenue|^revenue$/i.test(String(r[0] || '').trim()));
-  if (revIdx > 0) {
-    const periodRow = rows[revIdx - 1];
-    const revRow = rows[revIdx];
+  let firstRevLabel = null;
+  let revBlocks = 0;
+  for (let i = 1; i < rows.length; i++) {
+    if (!/room\s*revenue|^revenue$/i.test(String(rows[i][0] || '').trim())) continue;
+    revBlocks++;
+    if (firstRevLabel == null) firstRevLabel = String(rows[i][0]).trim();
+    const periodRow = rows[i - 1];
+    const revRow = rows[i];
     const periodIsMonths = periodRow.slice(1).some((x) => monthNum(x));
     for (let c = 1; c < revRow.length; c++) {
       const mn = periodIsMonths ? monthNum(periodRow[c]) : colMonth[c];
-      if (mn) { const v = num(revRow[c]); if (v != null) revByMonth[mn] = v; }
+      if (mn && revByMonth[mn] == null) { const v = num(revRow[c]); if (v != null) revByMonth[mn] = v; }
     }
-  } else {
-    warnings.push('no "Room Revenue" row found — revenue missing');
   }
+  if (!revBlocks) warnings.push('no "Room Revenue" row found — revenue missing');
 
   if (!soldRow) warnings.push('no "Room Occupied" (rooms sold) row found — rnSold missing');
   if (!occRow) warnings.push('no "Occupancy" row found — occupancy omitted (dashboard derives it)');
@@ -122,11 +127,12 @@ function extractActualsFromCsv(csvText) {
   return {
     months,
     warnings,
+    revBlocks,
     labelsFound: {
       rnSold: soldRow ? String(soldRow[0]).trim() : null,
       occupancy: occRow ? String(occRow[0]).trim() : null,
       adr: adrRow ? String(adrRow[0]).trim() : null,
-      revenue: revIdx > 0 ? String(rows[revIdx][0]).trim() : null,
+      revenue: firstRevLabel,
     },
     allLabels,
   };
