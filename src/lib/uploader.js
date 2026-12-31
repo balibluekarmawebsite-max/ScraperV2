@@ -255,7 +255,7 @@ async function uploadDailyCsv({ filePath, feed, property, snapshotDate = null, s
 // Idempotent endpoints -> any real (non-HTML) 2xx is success; the body is returned with
 // ok/_status/_timings added. Throws UploadError on a non-retryable status or spent retries.
 // Shared by the daily-JSON feeds and the monthly guests/analytics feeds.
-async function postJsonWithRetries(url, payload, cfg) {
+async function postJsonWithRetries(url, payload, cfg, { requireOk = false } = {}) {
   const backoffs = cfg.retryBackoffs || [];
   const timings = [];
   let attempt = 0;
@@ -286,6 +286,12 @@ async function postJsonWithRetries(url, payload, cfg) {
         let body = null;
         try { body = JSON.parse(text); } catch (_) { body = null; }
         const result = (body && typeof body === 'object') ? body : {};
+        // requireOk (e.g. /api/analytics/actuals): the endpoint returns { ok:false, error } with a
+        // 2xx on a bad token / bad property, so forcing ok would hide it. Fail hard instead — an
+        // auth/format error won't fix itself, so it is not retried.
+        if (requireOk && result.ok !== true) {
+          throw new UploadError(`dashboard rejected the request: ${result.error || errorDetail(status, text) || 'ok:false'} [${timings.join(', ')}]`, status);
+        }
         result.ok = true; result._status = status; result._timings = timings;
         return result;
       }
@@ -341,6 +347,38 @@ async function postAnalyticsArrivals({ property, csv, source = 'vhp:arrival-gues
   return postJsonWithRetries(apiUrl(cfg, '/api/analytics/arrivals'), payload, cfg);
 }
 
+// MONTHLY ACTUALS feed — POST { property, year, source, months:[{month,rnSold,occupancy,adr,
+// revenue}] } to /api/analytics/actuals (the Marketing Analytics backfill). Idempotent: the
+// dashboard OVERWRITES that property-year's months, never duplicates. requireOk:true so a 2xx
+// { ok:false, error } (bad token / bad property) fails loudly instead of looking saved.
+async function postAnalyticsActuals({ property, year, months, source = 'vhp:yearly-forecast', cfg }) {
+  cfg = cfg || loadConfig();
+  if (!property) throw new UploadError('missing dashboard property (BKDS|BKDU|BKV)');
+  if (!year) throw new UploadError('missing year');
+  if (!Array.isArray(months) || !months.length) throw new UploadError('no months to post');
+  if (!cfg.token) throw new UploadError('no dashboard token — set token in config/dashboard.js, or the IMPORT_API_TOKEN env var');
+  const payload = { property: String(property).toUpperCase(), year: Number(year), months };
+  if (source) payload.source = source;
+  return postJsonWithRetries(apiUrl(cfg, '/api/analytics/actuals'), payload, cfg, { requireOk: true });
+}
+
+// Read back the analytics actuals summary ({ byPropertyYear: { "BKDS 2024": { months: 12 }, ... } })
+// for the post-backfill verification. Plain GET (no retries) — returns { status, body, text }.
+async function getAnalyticsActuals({ cfg } = {}) {
+  cfg = cfg || loadConfig();
+  if (!cfg.token) throw new UploadError('no dashboard token — set token in config/dashboard.js, or the IMPORT_API_TOKEN env var');
+  if (typeof fetch !== 'function') throw new UploadError('this Node is too old for fetch — please use Node 18 or newer');
+  const url = apiUrl(cfg, '/api/analytics/actuals');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), cfg.timeout || 60000);
+  try {
+    const resp = await fetch(url, { headers: { Authorization: `Bearer ${cfg.token}` }, signal: ctrl.signal });
+    const text = await resp.text();
+    let body = null; try { body = JSON.parse(text); } catch (_) { body = null; }
+    return { status: resp.status, body, text };
+  } finally { clearTimeout(timer); }
+}
+
 module.exports = {
   UploadError,
   loadConfig,
@@ -353,6 +391,8 @@ module.exports = {
   uploadDailyJson,
   uploadGuestsCsv,
   postAnalyticsArrivals,
+  postAnalyticsActuals,
+  getAnalyticsActuals,
   postJsonWithRetries,
   DEFAULT_URL,
 };

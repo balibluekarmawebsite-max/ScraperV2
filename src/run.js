@@ -1324,6 +1324,7 @@ async function runJsonFeedHotel(hotel, report) {
         results: results.map((r) => ({
           hotel: r.hotel,
           property: propOf(r.hotel),
+          file: r.file || null,
           ok: !!r.ok,
           reason: r.ok ? null : (r.reason || 'failed'),
           written: r.upload && r.upload.written != null ? r.upload.written : null,
